@@ -13,7 +13,7 @@ _SRC_DIR = _REPO_ROOT / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from scoring import ScoreStore
+from core.scoring import ScoreStore
 
 
 @pytest.fixture

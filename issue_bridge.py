@@ -2279,7 +2279,6 @@ def bridge_issues(
         crew_fallback_reason: Optional[str] = None
         crew_used = False
         crew_skip_reason: Optional[str] = None
-        defer_direct_fallback = False
 
         if crew_enabled and crew_capability is None:
             crew_skip_reason = "capability_resolution_failure"
@@ -2390,11 +2389,15 @@ def bridge_issues(
             # the crew evidence and let the existing retry-once path record a
             # bounded retry after teardown.
             crew_fallback_reason = crew_result.fallback_reason or crew_result.status
-            defer_direct_fallback = crew_result.status in {"timeout", "blocked"}
-            action = "schedule bounded retry" if defer_direct_fallback else "direct fallback"
-            sys.stderr.write(
-                f"[issue_bridge] #{num}: crew {crew_result.status} ({crew_fallback_reason}) — {action}\n"
-            )
+            if crew_result.status == "timeout":
+                action = "schedule bounded retry"
+                sys.stderr.write(
+                    f"[issue_bridge] #{num}: crew {crew_result.status} ({crew_fallback_reason}) — {action}\n"
+                )
+            else:
+                # crew_result.status in {"blocked", "failed", ...}: record failed,
+                # remove from ready-for-agent, do NOT retry.
+                action = "mark failed"
 
         if crew_fallback_reason:
             metrics.record_crew("fallback")
@@ -2421,162 +2424,67 @@ def bridge_issues(
             force_agent
             or (crew_capability.task_role if crew_enabled and crew_capability else None)
         )
-        try:
-            if defer_direct_fallback:
-                raise RuntimeError(
-                    f"crew {crew_result.status}: {crew_fallback_reason or crew_result.status}"
+        # Blocked crew: the student must NOT be re-run. Record status=failed
+        # and continue to the next issue. The retry-once path handles "timeout"
+        # (schedule retry); "blocked" means the crew was stuck, so mark failed.
+        with metrics.stage("student_generation"):
+            if crew_result is not None and crew_result.status == "done":
+                # The crew's report.md IS the student deliverable: substitution
+                # through run_task keeps review/scoring/bookbag on one path.
+                crew_used = True
+                task_result = run_task(
+                    prompt=enriched_prompt,
+                    domain=issue["domain"],
+                    difficulty=issue["difficulty"],
+                    force_agent=dispatch_force_agent,
+                    store=store,
+                    session_id=cycle_session_id,
+                    repo=repo,
+                    repo_path=repo_path,
+                    provided_student_output=deliverable,
+                    preverified_verification=crew_premerge_verification,
+                    pipeline_metrics=metrics,
+                    trusted_contract=trusted_contract,
+                    skip_review=async_teachers,
                 )
-            with metrics.stage("student_generation"):
-                if crew_result is not None and crew_result.status == "done":
-                    # The crew's report.md IS the student deliverable: substitution
-                    # through run_task keeps review/scoring/bookbag on one path.
-                    crew_used = True
-                    task_result = run_task(
-                        prompt=enriched_prompt,
-                        domain=issue["domain"],
-                        difficulty=issue["difficulty"],
-                        force_agent=dispatch_force_agent,
-                        store=store,
-                        session_id=cycle_session_id,
-                        repo=repo,
-                        repo_path=repo_path,
-                        provided_student_output=deliverable,
-                        preverified_verification=crew_premerge_verification,
-                        pipeline_metrics=metrics,
-                        trusted_contract=trusted_contract,
-                        skip_review=async_teachers,
-                    )
-                elif crew_result is not None and crew_result.status == "resolved":
-                    # The crew determined the work was already satisfied. This is
-                    # a terminal success state — mark processed, close the issue,
-                    # and do NOT re-dispatch.
-                    crew_used = True
-                    task_result = {
-                        "status": "resolved",
-                        "response": crew_result.report_path.read_text() if crew_result.report_path else "Work already present.",
-                        "review": {"verdict": "PASS", "score": 100.0, "findings": []},
-                    }
-                    sys.stderr.write(f"[issue_bridge] #{num}: crew reported already satisfied — closing\n")
-                else:
-                    task_result = run_task(
-                        prompt=enriched_prompt,
-                        domain=issue["domain"],
-                        difficulty=issue["difficulty"],
-                        force_agent=dispatch_force_agent,
-                        store=store,
-                        session_id=cycle_session_id,
-                        repo=repo,
-                        repo_path=repo_path,
-                        pipeline_metrics=metrics,
-                        trusted_contract=trusted_contract,
-                        skip_review=async_teachers,
-                    )
-        except Exception as e:
-            sys.stderr.write(f"[issue_bridge] Task failed for #{num}: {e}\n")
-            err = str(e)
-            attempts = retries.get(num, 0) + 1
-            if attempts < RETRY_LIMIT:
-                # Transient failure (gateway hiccup, Orca unavailable, …):
-                # schedule a retry on the next cycle. Not processed, not labeled.
-                retries[num] = attempts
-                # Persist immediately: if this cycle dies mid-loop, the next
-                # cycle's _load_retries() must see this increment. Otherwise
-                # RETRY_LIMIT is unreachable and the issue retries forever.
-                _save_retries(retries)
-                results.append({
-                    "issue_number": num,
-                    "title": issue["title"],
-                    "domain": issue["domain"],
-                    "difficulty": issue["difficulty"],
-                    "status": "retry",
-                    "retry_attempt": attempts,
-                    "error": err,
-                    "crew_id": crew_result.crew_id if crew_result else None,
-                    "crew_used": crew_used,
-                    "crew_fallback_reason": crew_fallback_reason,
-                    "teardown_ok": crew_result.teardown_ok if crew_result else None,
-                    **_outcome_fields(
-                        status="retry",
-                        error=err,
-                        fallback_reason=crew_fallback_reason,
-                        retry_attempt=attempts,
-                    ),
-                })
-                try:
-                    run_batch.append(
-                        {
-                            "issue": num,
-                            "status": "retry",
-                            "agent": None,
-                            "score": None,
-                            "trajectory": None,
-                            **_outcome_fields(
-                                status="retry",
-                                error=err,
-                                fallback_reason=crew_fallback_reason,
-                                retry_attempt=attempts,
-                            ),
-                        },
-                    )
-                except Exception as e_rec:
-                    sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
-                try:
-                    notify_issue_alert(num, issue["title"], "retry", error=err,
-                                       repo=repo, attempt=attempts,
-                                       retry_limit=RETRY_LIMIT)
-                except Exception as e_notify:
-                    sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
+            elif crew_result is not None and crew_result.status == "resolved":
+                # The crew determined the work was already satisfied. This is
+                # a terminal success state — mark processed, close the issue,
+                # and do NOT re-dispatch.
+                crew_used = True
+                task_result = {
+                    "status": "resolved",
+                    "response": crew_result.report_path.read_text() if crew_result.report_path else "Work already present.",
+                    "review": {"verdict": "PASS", "score": 100.0, "findings": []},
+                }
+                sys.stderr.write(f"[issue_bridge] #{num}: crew reported already satisfied — closing\n")
+            elif crew_result is not None and crew_result.status == "blocked":
+                # Blocked crew: the student must NOT be re-run. Record status=failed
+                # and continue to the next issue. The retry-once path handles "timeout"
+                # (schedule retry); "blocked" means the crew was stuck, so mark failed.
+                task_result = {
+                    "status": "failed",
+                    "error": f"crew {crew_result.status}: {crew_fallback_reason or crew_result.status}",
+                    "response": "Work not run — crew was blocked",
+                }
+                sys.stderr.write(
+                    f"[issue_bridge] #{num}: crew {crew_result.status} ({crew_fallback_reason or crew_result.status}) — mark failed, no retry\n"
+                )
                 continue
-            retries.pop(num, None)
-            results.append({
-                "issue_number": num,
-                "title": issue["title"],
-                "domain": issue["domain"],
-                "difficulty": issue["difficulty"],
-                "status": "error",
-                "error": err,
-                "crew_id": crew_result.crew_id if crew_result else None,
-                "crew_used": crew_used,
-                "crew_fallback_reason": crew_fallback_reason,
-                "teardown_ok": crew_result.teardown_ok if crew_result else None,
-                **_outcome_fields(
-                    status="error",
-                    error=err,
-                    fallback_reason=crew_fallback_reason,
-                    retry_attempt=attempts,
-                ),
-            })
-            try:
-                run_batch.append(
-                    {
-                        "issue": num,
-                        "status": "error",
-                        "agent": None,
-                        "score": None,
-                        "trajectory": None,
-                        **_outcome_fields(
-                            status="error",
-                            error=err,
-                            fallback_reason=crew_fallback_reason,
-                            retry_attempt=attempts,
-                        ),
-                    },
+            else:
+                task_result = run_task(
+                    prompt=enriched_prompt,
+                    domain=issue["domain"],
+                    difficulty=issue["difficulty"],
+                    force_agent=dispatch_force_agent,
+                    store=store,
+                    session_id=cycle_session_id,
+                    repo=repo,
+                    repo_path=repo_path,
+                    pipeline_metrics=metrics,
+                    trusted_contract=trusted_contract,
+                    skip_review=async_teachers,
                 )
-            except Exception as e_rec:
-                sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
-            _mark_github_issue(repo, num, "error")
-            try:
-                notify_issue_alert(num, issue["title"], "school-failed", error=err,
-                                   repo=repo, attempt=attempts,
-                                   retry_limit=RETRY_LIMIT)
-            except Exception as e_notify:
-                sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
-            # Exception path: the crew never reached a verdict (Orca/gateway
-            # down, spawn failure, timeout). This is INFRA — retryable. Burning
-            # it here is exactly what made processed_issues.json a terminal
-            # list and stranded #340/#341/#342/#415/#419.
-            processed[num] = OUTCOME_INFRA
-            continue
 
         if task_result["status"] == "success":
             canonical_packet = ReviewPacket.from_dict(task_result.get("review_packet"))
