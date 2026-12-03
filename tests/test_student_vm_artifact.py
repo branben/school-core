@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from src.bridge.candidate_gate import run_candidate_gate
-from src.bridge.candidate_manifest import CandidateStore
-from src.crew.student_vm_runner import (
+from school_core.bridge.candidate_gate import run_candidate_gate
+from school_core.bridge.candidate_manifest import CandidateStore
+from school_core.crew.student_vm_runner import (
     StudentTaskResult,
     StudentVMBlocked,
     durable_record_from_verified_candidate,

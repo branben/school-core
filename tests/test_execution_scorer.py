@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.sensors.execution_scorer import ExecutionScorer
+from school_core.sensors.execution_scorer import ExecutionScorer
 
 
 @pytest.fixture

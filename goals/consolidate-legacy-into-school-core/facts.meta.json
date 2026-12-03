@@ -1,0 +1,18 @@
+{
+  "goalSlug": "consolidate-legacy-into-school-core",
+  "facts": [
+    { "id": "fact-1", "text": "Legacy directories src/core, src/crew, src/tools, src/sensors, src/review, src/bridge, and src/math no longer exist.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-2", "text": "Root-level src/entire_review.py and src/agentmail_poller.py no longer exist; their code lives under school_core.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-3", "text": "No Python file under src/ or tests/ imports the legacy top-level packages (core, crew, tools, sensors, review, bridge, math) or their src.-prefixed forms; all resolve to school_core.*.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-4", "text": "school_core/director/__init__.py contains no legacy re-export block; all names come from school_core submodules.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-5", "text": "No backward-compat shim modules remain for the moved packages.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-6", "text": "src/math no longer shadows stdlib math; factorial is importable from school_core.math.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-7", "text": "tests/conftest.py monkeypatch paths point at the new school_core.* module locations.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-8", "text": "Application directories (adapters, staff, lenses, scripts, curricula, benchmark, training) remain in place; only their imports were updated.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-9", "text": "Config/script references to moved modules were updated; prose docs were not edited.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": false },
+    { "id": "fact-10", "text": "The full pytest suite (tests/) passes with zero failures and zero collection errors after consolidation.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-11", "text": "ruff reports no new violations on changed files.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": true },
+    { "id": "fact-12", "text": "All changes land in a single squashed commit.", "comment": null, "recommendedAutomatedVerification": false, "automatedVerification": false },
+    { "id": "fact-13", "text": "Each phase's affected tests pass before the next phase begins.", "comment": null, "recommendedAutomatedVerification": true, "automatedVerification": false }
+  ]
+}

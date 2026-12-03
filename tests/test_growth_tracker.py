@@ -10,7 +10,7 @@ from datetime import datetime, timezone, timedelta
 
 import pytest
 
-from src.core.growth_tracker import (
+from school_core.core.growth_tracker import (
     GrowthTracker,
     calculate_difficulty_weight,
     CapabilityProfile,

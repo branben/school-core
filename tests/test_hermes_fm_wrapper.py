@@ -81,7 +81,7 @@ def _wrapper_env(tmp_path, hermes_exit, status_text="", max_turns="3"):
         encoding="utf-8",
     )
     hermes.chmod(0o755)
-    status = tmp_path / "fm-state" / "crew.status"
+    status = tmp_path / "fm-state" / "school_core.crew.status"
     status.parent.mkdir(parents=True)
     if status_text:
         status.write_text(status_text, encoding="utf-8")

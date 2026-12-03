@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from src.bridge.candidate_manifest import CandidateManifest, CandidateStore, create_candidate
-from src.bridge.candidate_pr_gate import (
+from school_core.bridge.candidate_manifest import CandidateManifest, CandidateStore, create_candidate
+from school_core.bridge.candidate_pr_gate import (
     GateDecision,
     TeacherApproval,
     VerificationEvidence,

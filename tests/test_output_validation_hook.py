@@ -10,7 +10,7 @@ This test file defines the contract. Run with:
 """
 
 import pytest
-from director import _validate_role_output
+from school_core.director import _validate_role_output, _run_two_judge_review
 
 
 class TestValidateRoleOutputCoder:

@@ -71,6 +71,8 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from typing import Any, Optional
 
 try:  # stdlib on 3.11+; absent on older interpreters (no write support then).
@@ -1580,7 +1582,7 @@ def onboard_repo(
         repo_path = local.resolve()
         slug = _remote_slug(repo_path) or repo
     elif clone:
-        from src.core.repo_reader import clone_repo
+        from school_core.core.repo_reader import clone_repo
         repo_path = clone_repo(repo)
         slug = repo
     else:

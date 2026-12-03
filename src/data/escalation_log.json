@@ -1,0 +1,20 @@
+[
+  {
+    "timestamp": "2026-12-03T00:48:27.361787+00:00",
+    "agent": "coder",
+    "domain": "_default",
+    "difficulty": "diploma",
+    "confidence": 4.0,
+    "threshold": 8.0,
+    "escalated_to": "a2a_fallback"
+  },
+  {
+    "timestamp": "2026-12-03T00:48:57.936391+00:00",
+    "agent": "coder",
+    "domain": "_default",
+    "difficulty": "diploma",
+    "confidence": 1.0,
+    "threshold": 8.0,
+    "escalated_to": "a2a_fallback"
+  }
+]

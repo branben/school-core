@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 
 import issue_bridge
-from src.bridge.candidate_manifest import CandidateManifest, CandidateStore, create_candidate
-from src.sensors.state_journal import StateJournal
-from src.tools.teacher_approval_ingress import TRUSTED_APPROVAL_SCOPE
+from school_core.bridge.candidate_manifest import CandidateManifest, CandidateStore, create_candidate
+from school_core.sensors.state_journal import StateJournal
+from school_core.tools.teacher_approval_ingress import TRUSTED_APPROVAL_SCOPE
 
 
 def _make_repo(repo: Path) -> None:
@@ -82,7 +82,7 @@ def test_review_accepted_is_never_teacher_approval(tmp_path: Path, monkeypatch) 
         allowed_approvers=issue_bridge._trusted_approver_allowlist(),
     )
     assert approval is None, (
-        "review.accepted / approval_id was converted into teacher authorization"
+        "school_core.review.accepted / approval_id was converted into teacher authorization"
     )
 
 

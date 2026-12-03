@@ -35,7 +35,7 @@ import pytest
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.crew.orca_executor import (
+from school_core.crew.orca_executor import (
     OrcaExecutionManager,
     CodeExtractor,
     ExecutionResult,
@@ -511,8 +511,8 @@ class TestConductorOrcaFlow:
         Orca should execute it and verify it works.
         The review should see the execution evidence.
         """
-        from src.core.leaf import run_leaf
-        from src.core.scoring import ScoreStore
+        from school_core.core.leaf import run_leaf
+        from school_core.core.scoring import ScoreStore
 
         store = ScoreStore()
         task = (
@@ -789,7 +789,7 @@ class TestTeacherCloseAdminEntryCleanup:
            repo (REPO_PATH was honored), not just pruned everywhere.
         """
         from unittest.mock import MagicMock
-        from src.tools.teacher import TeacherWorktree
+        from school_core.tools.teacher import TeacherWorktree
 
         main_repo = tmp_path / "main"
         sentinel_repo = tmp_path / "sentinel"

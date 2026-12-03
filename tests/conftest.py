@@ -7,14 +7,15 @@ from pathlib import Path
 import pytest
 
 # Ensure src/ is on path so school_core can be imported from root-level
-# scripts (teacher.py, leaf.py) during tests.
+# scripts, and repo root on path so `src.` prefixed imports work.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SRC_DIR = _REPO_ROOT / "src"
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from core.scoring import ScoreStore
-
+from school_core.core.scoring import ScoreStore
 
 @pytest.fixture
 def store(tmp_path):
@@ -42,13 +43,13 @@ def isolate_data_dirs(tmp_path, monkeypatch):
     them (and the cached singletons) at tmp_path so local test runs never
     pollute the live dashboard data.
     """
-    import activity_log
     import bookbag
-    import decision_log
-    import escalation_log
-    import scoring
-    import sleep_state
-    import trajectory
+    import school_core.sensors.activity_log as activity_log
+    import school_core.sensors.decision_log as decision_log
+    import school_core.sensors.escalation_log as escalation_log
+    import school_core.director.scoring as scoring
+    import school_core.crew.sleep_state as sleep_state
+    import school_core.sensors.trajectory as trajectory
 
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -73,7 +74,7 @@ def isolate_data_dirs(tmp_path, monkeypatch):
     # Isolate crew_runs.json so tests that exercise dispatch_crew /
     # issue_bridge paths never pollute the real data/crew_runs.json.
     # Tests that need a specific path still pass it explicitly via monkeypatch.
-    import crew_dispatch
+    import school_core.crew.crew_dispatch as crew_dispatch
     import issue_bridge
 
     monkeypatch.setattr(crew_dispatch, "CREW_RUNS_FILE", data_dir / "crew_runs.json")
@@ -106,7 +107,7 @@ def verify_lens_module_loads():
     import should work. This fixture acts as a smoke test.
     """
     from lenses import get_lens_prompt
-    from adversarial_reviewer import LensType
+    from school_core.review.adversarial_reviewer import LensType
 
     assert get_lens_prompt(LensType.CORRECTNESS)
     assert get_lens_prompt(LensType.SECURITY)

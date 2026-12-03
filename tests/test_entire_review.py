@@ -9,7 +9,7 @@ import stat
 from pathlib import Path
 from unittest import mock
 
-from src.entire_review import (
+from school_core.entire_review import (
     _get_entire_path,
     _parse_entire_output,
     run_entire_review,
@@ -66,7 +66,7 @@ def test_parse_entire_output_dedupes():
 
 def test_run_entire_review_skips_when_cli_missing(tmp_path):
     """No CLI → 'skipped' status, error set, workspace note written."""
-    with mock.patch("src.entire_review._get_entire_path", return_value=None):
+    with mock.patch("school_core.entire_review._get_entire_path", return_value=None):
         res = run_entire_review(str(tmp_path))
     assert res["status"] == "skipped"
     assert res["skipped"] is True
@@ -77,8 +77,8 @@ def test_run_entire_review_skips_when_cli_missing(tmp_path):
 
 def test_run_entire_review_skips_empty_diff(tmp_path):
     """No changed files vs base → pass (nothing to review), no CLI needed."""
-    with mock.patch("src.entire_review._get_entire_path", return_value="/usr/local/bin/entire"), \
-         mock.patch("src.entire_review._get_changed_files", return_value=[]):
+    with mock.patch("school_core.entire_review._get_entire_path", return_value="/usr/local/bin/entire"), \
+         mock.patch("school_core.entire_review._get_changed_files", return_value=[]):
         res = run_entire_review(str(tmp_path))
     assert res["status"] == "pass"
     assert res["skipped"] is False
@@ -95,11 +95,11 @@ def _drive_review(monkeypatch, tmp_path, review_output, returncode=0, raise_exc=
                   changed_files=("src/app.py",)):
     """Run run_entire_review with the CLI present, a non-empty diff, and a
     stubbed `entire review` subprocess. Returns (result, review_cmd)."""
-    monkeypatch.setattr("src.entire_review._get_entire_path",
+    monkeypatch.setattr("school_core.entire_review._get_entire_path",
                         lambda: "/usr/local/bin/entire")
-    monkeypatch.setattr("src.entire_review._get_changed_files",
+    monkeypatch.setattr("school_core.entire_review._get_changed_files",
                         lambda *a, **k: list(changed_files))
-    monkeypatch.setattr("src.entire_review._ensure_review_profile",
+    monkeypatch.setattr("school_core.entire_review._ensure_review_profile",
                         lambda *a, **k: None)
     seen = {}
 
@@ -181,7 +181,7 @@ def test_no_verdict_and_no_findings_is_error_not_pass(monkeypatch, tmp_path):
 
 def test_review_timeout_is_configurable(monkeypatch):
     """ENTIRE_REVIEW_TIMEOUT overrides the cap; junk falls back to the default."""
-    from src.entire_review import _DEFAULT_REVIEW_TIMEOUT_S, _review_timeout_s
+    from school_core.entire_review import _DEFAULT_REVIEW_TIMEOUT_S, _review_timeout_s
     monkeypatch.delenv("ENTIRE_REVIEW_TIMEOUT", raising=False)
     assert _review_timeout_s() == _DEFAULT_REVIEW_TIMEOUT_S
     monkeypatch.setenv("ENTIRE_REVIEW_TIMEOUT", "42")
@@ -195,7 +195,7 @@ def test_review_timeout_is_configurable(monkeypatch):
 
 def test_ensure_review_profile_skips_agent_add_when_hooks_present(monkeypatch, tmp_path):
     """`agent add` rewrites .claude/settings.json — run it only when hooks are absent."""
-    from src.entire_review import _ensure_review_profile
+    from school_core.entire_review import _ensure_review_profile
 
     calls = []
 
@@ -215,7 +215,7 @@ def test_ensure_review_profile_skips_agent_add_when_hooks_present(monkeypatch, t
 
 def test_ensure_review_profile_installs_hooks_when_missing(monkeypatch, tmp_path):
     """Hooks reported missing → `agent add` runs."""
-    from src.entire_review import _ensure_review_profile
+    from school_core.entire_review import _ensure_review_profile
 
     def fake_run(cmd, **kwargs):
         if "--configure" in cmd:
@@ -233,7 +233,7 @@ def test_ensure_review_profile_installs_hooks_when_missing(monkeypatch, tmp_path
 
 def test_ensure_review_profile_reports_configure_failure(monkeypatch, tmp_path):
     """A failing `--configure` returns the error string instead of continuing."""
-    from src.entire_review import _ensure_review_profile
+    from school_core.entire_review import _ensure_review_profile
 
     monkeypatch.setattr("subprocess.run", lambda *a, **k: mock.Mock(
         returncode=1, stdout="", stderr="boom"))
@@ -243,11 +243,11 @@ def test_ensure_review_profile_reports_configure_failure(monkeypatch, tmp_path):
 
 def test_setup_failure_is_error_not_pass(monkeypatch, tmp_path):
     """When the bootstrap itself fails, the sensor reports ERROR."""
-    monkeypatch.setattr("src.entire_review._get_entire_path",
+    monkeypatch.setattr("school_core.entire_review._get_entire_path",
                         lambda: "/usr/local/bin/entire")
-    monkeypatch.setattr("src.entire_review._get_changed_files",
+    monkeypatch.setattr("school_core.entire_review._get_changed_files",
                         lambda *a, **k: ["src/app.py"])
-    monkeypatch.setattr("src.entire_review._ensure_review_profile",
+    monkeypatch.setattr("school_core.entire_review._ensure_review_profile",
                         lambda *a, **k: "entire review --configure failed: boom")
     res = run_entire_review(str(tmp_path))
     assert res["status"] == "error"
@@ -264,14 +264,14 @@ def test_setup_failure_is_error_not_pass(monkeypatch, tmp_path):
 
 def test_get_changed_files_returns_none_when_git_fails(tmp_path):
     """A non-repo yields None (unknown), not [] (empty)."""
-    from src.entire_review import _get_changed_files
+    from school_core.entire_review import _get_changed_files
     assert _get_changed_files(str(tmp_path), "main") is None
 
 
 def test_get_changed_files_returns_list_for_real_repo(tmp_path):
     """A real repo with a commit on a feature branch yields the changed files."""
     import subprocess
-    from src.entire_review import _get_changed_files
+    from school_core.entire_review import _get_changed_files
     for cmd in (["git", "init", "-q", "-b", "main"],
                 ["git", "config", "user.email", "t@e"],
                 ["git", "config", "user.name", "T"]):
@@ -288,9 +288,9 @@ def test_get_changed_files_returns_list_for_real_repo(tmp_path):
 
 def test_failed_diff_is_error_not_pass(monkeypatch, tmp_path):
     """A diff that could not be computed is ERROR, never a silent pass."""
-    monkeypatch.setattr("src.entire_review._get_entire_path",
+    monkeypatch.setattr("school_core.entire_review._get_entire_path",
                         lambda: "/usr/local/bin/entire")
-    monkeypatch.setattr("src.entire_review._get_changed_files",
+    monkeypatch.setattr("school_core.entire_review._get_changed_files",
                         lambda *a, **k: None)
     res = run_entire_review(str(tmp_path))
     assert res["status"] == "error"
@@ -300,7 +300,7 @@ def test_failed_diff_is_error_not_pass(monkeypatch, tmp_path):
 
 def test_hooks_check_is_anchored_to_the_agent_name(monkeypatch, tmp_path):
     """Another agent having hooks must NOT make us skip installing OURS."""
-    from src.entire_review import _ensure_review_profile
+    from school_core.entire_review import _ensure_review_profile
 
     calls = []
 
@@ -358,7 +358,7 @@ def test_real_model_failure_is_error_not_pass(monkeypatch, tmp_path):
 def test_ensure_review_profile_pins_a_model(monkeypatch, tmp_path):
     """`--set-model agent=model` must be passed, or the reviewer falls back to
     its own config (here: an upstream that times out)."""
-    from src.entire_review import _DEFAULT_REVIEW_MODEL, _ensure_review_profile
+    from school_core.entire_review import _DEFAULT_REVIEW_MODEL, _ensure_review_profile
 
     seen = {}
 
@@ -378,7 +378,7 @@ def test_ensure_review_profile_pins_a_model(monkeypatch, tmp_path):
 
 
 def test_review_model_is_env_overridable(monkeypatch):
-    from src.entire_review import _DEFAULT_REVIEW_MODEL, _review_model
+    from school_core.entire_review import _DEFAULT_REVIEW_MODEL, _review_model
     monkeypatch.delenv("ENTIRE_REVIEW_MODEL", raising=False)
     assert _review_model() == _DEFAULT_REVIEW_MODEL
     monkeypatch.setenv("ENTIRE_REVIEW_MODEL", "auto/fast")
@@ -439,7 +439,7 @@ def test_parse_real_json_findings_filtered_to_changed_files():
 
 
 def test_extract_verdict_from_real_output():
-    from src.entire_review import _extract_verdict
+    from school_core.entire_review import _extract_verdict
     assert _extract_verdict(REAL_APPROVE_WITH_NITS) == "approve with nits"
     assert _extract_verdict("request changes: the guard is inverted") == "request changes"
     assert _extract_verdict("approve: looks good") == "approve"

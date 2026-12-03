@@ -35,7 +35,7 @@ class OrcaHermesAdapter(HermesAdapter):
         """Get or create the OrcaExecutionManager."""
         if self._mgr is None:
             try:
-                from orca_executor import OrcaExecutionManager
+                from school_core.crew.orca_executor import OrcaExecutionManager
                 self._mgr = OrcaExecutionManager()
             except Exception as e:
                 raise HermesUnavailableError(

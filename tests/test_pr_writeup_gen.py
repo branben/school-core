@@ -59,7 +59,7 @@ def _write_source_and_review(tmp_path):
         },
     }
     (docs / "source.json").write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
-    (tmp_path / "review.json").write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
+    (tmp_path / "school_core.review.json").write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
     # Create the cited artifacts so source_gen-style existence checks pass
     for art in source["artifacts"]:
         p = tmp_path / art
@@ -75,7 +75,7 @@ def test_generated_md_contains_all_five_source_fields(tmp_path):
 
     result = _run([
         f"--source-json={tmp_path / 'docs' / 'source.json'}",
-        f"--review-json={tmp_path / 'review.json'}",
+        f"--review-json={tmp_path / 'school_core.review.json'}",
         "--pr-number=42",
         "--pr-title=Add a thing",
         "--pr-author=tester",
@@ -101,7 +101,7 @@ def test_skip_render_writes_md_only(tmp_path):
 
     result = _run([
         f"--source-json={tmp_path / 'docs' / 'source.json'}",
-        f"--review-json={tmp_path / 'review.json'}",
+        f"--review-json={tmp_path / 'school_core.review.json'}",
         "--pr-number=42",
         "--pr-title=Add a thing",
         f"--out-md={out_md}",
@@ -129,11 +129,11 @@ def test_empty_source_field_exits_non_zero(tmp_path):
     source = {"bead": "", "spec": "", "decisions": [], "artifacts": [], "spec_acceptance": ""}
     (docs / "source.json").write_text(json.dumps(source), encoding="utf-8")
     review = {"accepted": True}
-    (tmp_path / "review.json").write_text(json.dumps(review), encoding="utf-8")
+    (tmp_path / "school_core.review.json").write_text(json.dumps(review), encoding="utf-8")
 
     result = _run([
         f"--source-json={docs / 'source.json'}",
-        f"--review-json={tmp_path / 'review.json'}",
+        f"--review-json={tmp_path / 'school_core.review.json'}",
         "--pr-number=1",
         "--pr-title=x",
     ], cwd=str(tmp_path))

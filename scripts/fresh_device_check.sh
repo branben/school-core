@@ -72,8 +72,8 @@ python3 -c "
 from pathlib import Path
 import sys
 sys.path.insert(0, '${REPO_ROOT}')
-from src.core.repo_reader import clone_repo
-from src.review.verify_gate import run_verify_gate, freeze_verification_contract
+from school_core.core.repo_reader import clone_repo
+from school_core.review.verify_gate import run_verify_gate, freeze_verification_contract
 repo = clone_repo('${TARGET_REPO}')
 if repo is None:
     print('[fresh-device] clone failed — cannot run verify_gate')

@@ -50,7 +50,7 @@ class GitHubCLIAdapter(GitHubAdapter):
     ) -> list[dict]:
         """Fetch open issues from a GitHub repo, classify, and return actionable items."""
         try:
-            from github_fetcher import fetch_issues
+            from school_core.tools.github_fetcher import fetch_issues
             return fetch_issues(repo, labels)
         except Exception as e:
             raise GitHubError(f"Failed to fetch issues from {repo}: {e}") from e
@@ -63,7 +63,7 @@ class GitHubCLIAdapter(GitHubAdapter):
     ) -> Optional[dict]:
         """Fetch one GitHub issue by number."""
         try:
-            from github_fetcher import fetch_single_issue
+            from school_core.tools.github_fetcher import fetch_single_issue
             return fetch_single_issue(owner, repo, number)
         except Exception as e:
             raise GitHubError(f"Failed to fetch issue {owner}/{repo}#{number}: {e}") from e
@@ -78,7 +78,7 @@ class GitHubCLIAdapter(GitHubAdapter):
     ) -> Optional[str]:
         """Create a PR and return the PR URL."""
         try:
-            from pr_creator import create_pr_for_issue
+            from school_core.bridge.pr_creator import create_pr_for_issue
             # This is a simplified wrapper — full implementation would use
             # the lower-level functions in pr_creator.py
             result = self._gh_command([

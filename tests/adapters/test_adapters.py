@@ -168,7 +168,7 @@ class TestOmniRouteClientAdapter:
     def test_call_model_raises_model_error_on_failure(self):
         """call_model raises ModelError when executor.call_model fails."""
         adapter = OmniRouteClientAdapter()
-        with patch("executor.call_model", side_effect=Exception("test error")):
+        with patch("school_core.crew.executor.call_model", side_effect=Exception("test error")):
             with pytest.raises(ModelError, match="test error"):
                 adapter.call_model("coder", "test prompt")
 
@@ -200,14 +200,14 @@ class TestAgentMailClientAdapter:
     def test_send_message_raises_on_failure(self):
         """send_message raises AgentMailError when the API call fails."""
         adapter = AgentMailClientAdapter()
-        with patch("agentmail_client.req", side_effect=Exception("API error")):
+        with patch("school_core.tools.agentmail_client.req", side_effect=Exception("API error")):
             with pytest.raises(AgentMailError, match="API error"):
                 adapter.send_message(["inbox-id"], "subject", "text")
 
     def test_get_inboxes_raises_on_failure(self):
         """get_inboxes raises AgentMailError when the API call fails."""
         adapter = AgentMailClientAdapter()
-        with patch("agentmail_client.req", side_effect=Exception("API error")):
+        with patch("school_core.tools.agentmail_client.req", side_effect=Exception("API error")):
             with pytest.raises(AgentMailError, match="API error"):
                 adapter.get_inboxes()
 
@@ -225,14 +225,14 @@ class TestGitHubCLIAdapter:
     def test_fetch_issues_raises_on_failure(self):
         """fetch_issues raises GitHubError when the fetch fails."""
         adapter = GitHubCLIAdapter()
-        with patch("github_fetcher.fetch_issues", side_effect=Exception("fetch error")):
+        with patch("school_core.tools.github_fetcher.fetch_issues", side_effect=Exception("fetch error")):
             with pytest.raises(GitHubError, match="fetch error"):
                 adapter.fetch_issues("owner/repo")
 
     def test_fetch_single_issue_raises_on_failure(self):
         """fetch_single_issue raises GitHubError when the fetch fails."""
         adapter = GitHubCLIAdapter()
-        with patch("github_fetcher.fetch_single_issue", side_effect=Exception("fetch error")):
+        with patch("school_core.tools.github_fetcher.fetch_single_issue", side_effect=Exception("fetch error")):
             with pytest.raises(GitHubError, match="fetch error"):
                 adapter.fetch_single_issue("owner", "repo", 1)
 
@@ -250,7 +250,7 @@ class TestOrcaHermesAdapter:
     def test_run_task_raises_on_failure(self):
         """run_task raises HermesUnavailableError when the task fails."""
         adapter = OrcaHermesAdapter()
-        with patch("orca_executor.OrcaExecutionManager") as mock_mgr_cls:
+        with patch("school_core.crew.orca_executor.OrcaExecutionManager") as mock_mgr_cls:
             mock_mgr = MagicMock()
             mock_mgr.run_hermes.side_effect = Exception("task failed")
             mock_mgr_cls.return_value = mock_mgr

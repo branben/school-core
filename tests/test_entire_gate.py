@@ -13,8 +13,8 @@ def _clean_env(monkeypatch):
 def _mock_bookbag(monkeypatch):
     """Mock read_bookbag + locked_update_bookbag so _persist_acceptance is testable."""
     def _setup(bag):
-        monkeypatch.setattr("conductor.read_bookbag", lambda bead, repo: bag)
-        monkeypatch.setattr("conductor.locked_update_bookbag",
+        monkeypatch.setattr("school_core.conductor.review.read_bookbag", lambda bead, repo: bag)
+        monkeypatch.setattr("school_core.conductor.review.locked_update_bookbag",
                             lambda bead, repo, lock_timeout=10.0, **kw: {**bag, **kw})
     return _setup
 

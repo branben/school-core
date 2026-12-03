@@ -31,6 +31,9 @@ implementation lives in the school_core package:
 """
 
 from __future__ import annotations
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / "src"))
 
 # NOTE: No sys.path.insert needed — school_core.__init__.py handles path setup
 # when imported from root-level scripts. This eliminates the import hack.
@@ -103,7 +106,7 @@ from school_core.teacher_worktree import TeacherWorktree
 from school_core.cli import main
 
 # Re-export ActivityLog for backward compat with tests that import _log
-from activity_log import ActivityLog as _ActivityLog
+from school_core.sensors.activity_log import ActivityLog as _ActivityLog
 _log = _ActivityLog()
 
 # Re-export REPO_GLOBAL for backward compat
@@ -111,10 +114,10 @@ from bookbag import REPO_GLOBAL
 
 # Re-export remaining symbols that tests may import
 from scripts.ce_router import classify_task, route_decision
-from orca_executor import OrcaUnavailableError, OrcaExecutionManager
-from github_fetcher import fetch_single_issue, load_config
-from scoring import ScoreStore
-from director import evaluate_and_update
+from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
+from school_core.tools.github_fetcher import fetch_single_issue, load_config
+from school_core.core.scoring import ScoreStore
+from school_core.director import evaluate_and_update
 from bookbag import (
     BookbagSignal,
     read_bookbag,
@@ -123,10 +126,10 @@ from bookbag import (
     wait_for_verdicts,
     locked_update_bookbag,
 )
-from school_mail import notify_verdict, notify_issue_alert
-from leaf import run_leaf, StudentLeaf
-from principal_doubt import run_doubt_cycle
-from src.entire_review import run_entire_review
+from school_core.tools.school_mail import notify_verdict, notify_issue_alert
+from school_core.core.leaf import run_leaf, StudentLeaf
+from school_core.tools.principal_doubt import run_doubt_cycle
+from school_core.entire_review import run_entire_review
 
 if __name__ == "__main__":
     main()

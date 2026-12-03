@@ -2,9 +2,9 @@
 
 import json
 
-import src.core.director as director
+import school_core.director as director
 import issue_bridge
-import src.core.repo_reader as repo_reader
+import school_core.core.repo_reader as repo_reader
 def test_issue_bridge_persists_joined_pilot_evidence(
     tmp_path, monkeypatch, store
 ):

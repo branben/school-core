@@ -36,7 +36,7 @@ class OmniRouteClientAdapter(OmniRouteAdapter):
         LoRA adapter resolution, and transport routing (OmniRoute/Nous/A2A).
         """
         try:
-            from executor import call_model, ExecutorError
+            from school_core.crew.executor import call_model, ExecutorError
             return call_model(
                 agent_name,
                 prompt,
@@ -61,7 +61,10 @@ class NousDirectAdapter(OmniRouteAdapter):
         base_url: Optional[str] = None,
     ):
         import os
-        self._api_key = api_key or os.environ.get("NOUS_API_KEY", "").strip()
+        if api_key is None:
+            self._api_key = os.environ.get("NOUS_API_KEY", "").strip()
+        else:
+            self._api_key = api_key.strip()
         self._model = model or os.environ.get("NOUS_MODEL", "meituan/longcat-2.0:free")
         self._base = base_url or "https://inference-api.nousresearch.com/v1"
 

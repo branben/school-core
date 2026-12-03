@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.clean_worktrees:
-        from orca_executor import OrcaExecutionManager, OrcaUnavailableError
+        from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
         try:
             mgr = OrcaExecutionManager()
             count = mgr.cleanup_worktrees_by_prefix("study-")
@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.issue:
-        from scoring import ScoreStore
+        from school_core.core.scoring import ScoreStore
         from school_core.conductor.dispatch import _run_issue
         from school_core.principal import _parse_issue_ref
         repo_slug = None
@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # ── Core pipeline ────────────────────────────────────────────────────
 
-    from scoring import ScoreStore
+    from school_core.core.scoring import ScoreStore
     from school_core.conductor.dispatch import _run_issue, _run_single_task
     from school_core.principal import _parse_issue_ref, _principal_dispatch, _resolve_agent
 

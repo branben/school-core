@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from src.agentmail_poller import _execute_approval
+from school_core.agentmail_poller import _execute_approval
 
 
 def test_missing_coordinator_blocks_approval_without_side_effects():
@@ -11,7 +11,7 @@ def test_missing_coordinator_blocks_approval_without_side_effects():
         "head_sha": "a" * 40, "repository": "example/repo", "message_id": "m-1",
         "from": "human@example.com",
     }
-    with patch("src.agentmail_poller.subprocess.run") as run:
+    with patch("school_core.agentmail_poller.subprocess.run") as run:
         result = _execute_approval(reply, "/tmp/repo")
     assert "coordinator unavailable" in result
     assert "no external write performed" in result

@@ -31,8 +31,8 @@ from unittest.mock import patch
 
 import json
 
-import src.bridge.pr_creator as pr_creator
-from src.crew.crew_dispatch import CrewResult
+import school_core.bridge.pr_creator as pr_creator
+from school_core.crew.crew_dispatch import CrewResult
 from pathlib import Path
 
 

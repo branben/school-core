@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-import src.crew.executor as executor
-from src.core.router_experience import RouterExperience, combo_candidates_from
+import school_core.crew.executor as executor
+from school_core.core.router_experience import RouterExperience, combo_candidates_from
 
 
 def test_cold_start_honours_combo_map(monkeypatch, tmp_path):

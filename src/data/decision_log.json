@@ -1,0 +1,87 @@
+[
+  {
+    "id": "3b1e2ce0",
+    "timestamp": "2026-12-03T00:47:25.848943+00:00",
+    "type": "context_retrieved",
+    "agent": "coder",
+    "context": {
+      "domain": "_default"
+    },
+    "choice": {
+      "anchors_injected": true
+    },
+    "expected": "Semantic anchors should improve constraint adherence",
+    "task_id": "",
+    "outcome": null,
+    "score_delta": null,
+    "success": null
+  },
+  {
+    "id": "b0a455a5",
+    "timestamp": "2026-12-03T00:47:56.701796+00:00",
+    "type": "context_retrieved",
+    "agent": "coder",
+    "context": {
+      "domain": "_default"
+    },
+    "choice": {
+      "anchors_injected": true
+    },
+    "expected": "Semantic anchors should improve constraint adherence",
+    "task_id": "",
+    "outcome": null,
+    "score_delta": null,
+    "success": null
+  },
+  {
+    "id": "816fd925",
+    "timestamp": "2026-12-03T00:48:27.359570+00:00",
+    "type": "context_retrieved",
+    "agent": "coder",
+    "context": {
+      "domain": "_default"
+    },
+    "choice": {
+      "anchors_injected": true
+    },
+    "expected": "Semantic anchors should improve constraint adherence",
+    "task_id": "",
+    "outcome": null,
+    "score_delta": null,
+    "success": null
+  },
+  {
+    "id": "6a255b37",
+    "timestamp": "2026-12-03T00:48:57.934196+00:00",
+    "type": "context_retrieved",
+    "agent": "coder",
+    "context": {
+      "domain": "_default"
+    },
+    "choice": {
+      "anchors_injected": true
+    },
+    "expected": "Semantic anchors should improve constraint adherence",
+    "task_id": "",
+    "outcome": null,
+    "score_delta": null,
+    "success": null
+  },
+  {
+    "id": "7b0c14ba",
+    "timestamp": "2026-12-03T00:49:28.521338+00:00",
+    "type": "context_retrieved",
+    "agent": "coder",
+    "context": {
+      "domain": "_default"
+    },
+    "choice": {
+      "anchors_injected": true
+    },
+    "expected": "Semantic anchors should improve constraint adherence",
+    "task_id": "",
+    "outcome": null,
+    "score_delta": null,
+    "success": null
+  }
+]

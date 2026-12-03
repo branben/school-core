@@ -1,6 +1,6 @@
 import json
 
-from src.tools.teacher_feedback import (
+from school_core.tools.teacher_feedback import (
     build_teacher_evidence,
     persist_teacher_evidence,
     routing_signal,
@@ -42,7 +42,7 @@ def test_teacher_evidence_is_bounded_and_contains_routing_signal():
 
 
 def test_teacher_evidence_persists_on_existing_trajectory(tmp_path):
-    path = tmp_path / "src.sensors.trajectory.json"
+    path = tmp_path / "school_core.sensors.trajectory.json"
     path.write_text(json.dumps({"agent": "coder", "response": "ok"}))
     evidence = build_teacher_evidence("coder", "python-testing", "easy", _review())
 
@@ -113,7 +113,7 @@ def _two_judge(cto_parse_failed=False, coo_parse_failed=False):
     """Run the real _run_two_judge_review with judge parse failures injected."""
     from unittest.mock import MagicMock, patch
 
-    from src.core.director import _run_two_judge_review
+    from school_core.director import _run_two_judge_review
 
     def _judge(verdict, score, parse_failed):
         result = MagicMock()
@@ -126,9 +126,9 @@ def _two_judge(cto_parse_failed=False, coo_parse_failed=False):
         return result
 
     with (
-        patch("src.core.director.CodeExtractor") as ce,
-        patch("src.core.director.AdversarialReviewer") as rev,
-        patch("src.core.director.OrcaExecutionManager") as orca,
+        patch("school_core.director.CodeExtractor") as ce,
+        patch("school_core.director.AdversarialReviewer") as rev,
+        patch("school_core.director.OrcaExecutionManager") as orca,
     ):
         ce.language_for_domain.return_value = "python"
         ce.extract.return_value = "print('hello')"

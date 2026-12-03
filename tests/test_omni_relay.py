@@ -23,7 +23,7 @@ import json
 
 import pytest
 
-from src.tools.omni_relay import (
+from school_core.tools.omni_relay import (
     OmniRouteTransport,
     TransportError,
     _redact,

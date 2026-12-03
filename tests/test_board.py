@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from src.bridge.board import assign_column, build_board_html
+from school_core.bridge.board import assign_column, build_board_html
 
 
 class TestBuildBoardHtml:

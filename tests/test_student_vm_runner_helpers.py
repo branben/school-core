@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from src.crew.student_vm_runner import (
+from school_core.crew.student_vm_runner import (
     _candidate_store_path,
     _file_sha256,
     _guess_task_id_from_manifest_path,

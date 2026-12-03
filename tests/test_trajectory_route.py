@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from src.sensors.activity_server import ActivityHandler
+from school_core.sensors.activity_server import ActivityHandler
 
 TRAJECTORIES_DIR = Path(__file__).parent.parent / "data" / "trajectories"
 

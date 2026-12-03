@@ -2,9 +2,9 @@
 
 import pytest
 
-from src.tools.approve_command import ApprovalCommandError, execute_approve
-from src.review.exact_sha_verifier import VerificationResult
-from src.sensors.state_journal import StateJournal
+from school_core.tools.approve_command import ApprovalCommandError, execute_approve
+from school_core.review.exact_sha_verifier import VerificationResult
+from school_core.sensors.state_journal import StateJournal
 
 
 class FakeCoordinator:

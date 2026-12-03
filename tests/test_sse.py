@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from src.sensors.activity_server import ActivityHandler
+from school_core.sensors.activity_server import ActivityHandler
 
 
 @pytest.fixture(scope="module")

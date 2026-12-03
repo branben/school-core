@@ -13,7 +13,7 @@ import json
 import os
 from unittest.mock import patch
 
-from src.agentmail_poller import _execute_approval, _load_allowed_approvers, post_activity
+from school_core.agentmail_poller import _execute_approval, _load_allowed_approvers, post_activity
 
 
 def _reject_reply(sender="human@example.com", bead="bead-1", note="nope"):
@@ -33,7 +33,7 @@ def test_reject_blocked_when_sender_not_allowlisted():
     # Bookbag present + bd available: absent the guard BOTH would fire.
     with patch("pathlib.Path.exists", return_value=True), \
          patch("pathlib.Path.write_text") as write_text, \
-         patch("src.agentmail_poller.subprocess.run") as run:
+         patch("school_core.agentmail_poller.subprocess.run") as run:
         result = _execute_approval(reply, "/tmp/repo",
                                    allowed_approvers=("human@example.com",))
     assert "not allowlisted" in result
@@ -54,7 +54,7 @@ def test_fix_blocked_when_sender_not_allowlisted():
 
 def test_empty_allowlist_blocks_everyone():
     reply = _reject_reply(sender="human@example.com")
-    with patch("src.agentmail_poller.subprocess.run") as run:
+    with patch("school_core.agentmail_poller.subprocess.run") as run:
         result = _execute_approval(reply, "/tmp/repo", allowed_approvers=())
     assert "not allowlisted" in result
     run.assert_not_called()
@@ -64,7 +64,7 @@ def test_empty_allowlist_blocks_everyone():
 
 def test_reject_proceeds_when_sender_allowlisted():
     reply = _reject_reply(sender="human@example.com")
-    with patch("src.agentmail_poller.subprocess.run") as run:
+    with patch("school_core.agentmail_poller.subprocess.run") as run:
         result = _execute_approval(reply, "/tmp/repo",
                                    allowed_approvers=("human@example.com",))
     assert "REJECTED" in result

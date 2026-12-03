@@ -83,3 +83,6 @@ scripts/prior_solutions/cocoindex_store/
 config/profiles/*/
 !config/profiles/_TEMPLATES/
 .envit/
+
+# src data runtime artifacts
+src/data/last_run.json

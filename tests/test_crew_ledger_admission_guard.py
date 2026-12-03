@@ -37,7 +37,7 @@ ONLY as a transient, in-flight record — never as checked-in state.
 import json
 from pathlib import Path
 
-from src.crew import crew_dispatch
+from school_core.crew import crew_dispatch
 from issue_bridge import _CREW_ACTIVE_STATUSES, _crew_active_count
 
 

@@ -443,5 +443,87 @@
     "entire_review": null,
     "commit_reachable": null,
     "teardown_ok": true
+  },
+  {
+    "crew_id": "fm-x-998",
+    "issue_number": 998,
+    "status": "spawn_failed",
+    "fallback_reason": "spawn_failure",
+    "spawn_error": "SpawnError: returncode=1: \u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501 \u25cf WORKTREE TANGLE - PRIMARY CHECKOUT IS ON A FEATURE BRANCH \u25cf <home>/.local/share/firstmate is on 'fix/fm-agent-env-forward', not its default branch 'main'. \u25cf A crewmate likely branched/committed in the primary instead of its own worktree. \u25cf The work is SAFE on the 'fix/fm-agent-env-forward' ref. \u25cf Restore the primary to 'main': \u25cf git -C <home>/.local/share/firstmate checkout main \u25cf then re-validate 'fix/fm-agent-env-forward' in a proper isolated worktree. \u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501 WARNING: watcher still down (same stale episode; last beat: 6296555s ago, grace 300s) - full banner already printed this episode. WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else. warning: <home>/.hermes/school-core-fm-config/data/fm-x-998/launch-brief.md records no ship branch; defaulting to legacy branch fm/fm-x-998 warnin",
+    "capability": {
+      "version": "1.0.0",
+      "domain": "debugging",
+      "difficulty": "easy",
+      "score": 0.0,
+      "school_role": "Student",
+      "task_role": "searcher",
+      "profile": "student-searcher",
+      "skills": [],
+      "allowed_tools": [
+        "rg",
+        "ast-grep",
+        "git"
+      ],
+      "gate_min": 0,
+      "gate_max": 24,
+      "escalation": [
+        "Cannot solve after 2 attempts \u2192 escalate to Teacher",
+        "Task difficulty exceeds gate \u2192 escalate immediately"
+      ],
+      "hermes_toolsets": [
+        "clarify",
+        "codegraph",
+        "cocoindex",
+        "file",
+        "memory",
+        "session_search",
+        "serena",
+        "skills",
+        "terminal"
+      ],
+      "schema_version": 1
+    },
+    "started_at": "2026-12-02T18:03:42.866733+00:00"
+  },
+  {
+    "crew_id": "fm-x-998",
+    "issue_number": 998,
+    "status": "spawn_failed",
+    "fallback_reason": "spawn_failure",
+    "spawn_error": "SpawnError: returncode=1: \u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501 \u25cf WORKTREE TANGLE - PRIMARY CHECKOUT IS ON A FEATURE BRANCH \u25cf <home>/.local/share/firstmate is on 'fix/fm-agent-env-forward', not its default branch 'main'. \u25cf A crewmate likely branched/committed in the primary instead of its own worktree. \u25cf The work is SAFE on the 'fix/fm-agent-env-forward' ref. \u25cf Restore the primary to 'main': \u25cf git -C <home>/.local/share/firstmate checkout main \u25cf then re-validate 'fix/fm-agent-env-forward' in a proper isolated worktree. \u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501 WARNING: watcher still down (same stale episode; last beat: 6296590s ago, grace 300s) - full banner already printed this episode. WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else. warning: <home>/.hermes/school-core-fm-config/data/fm-x-998/launch-brief.md records no ship branch; defaulting to legacy branch fm/fm-x-998 warnin",
+    "capability": {
+      "version": "1.0.0",
+      "domain": "debugging",
+      "difficulty": "easy",
+      "score": 0.0,
+      "school_role": "Student",
+      "task_role": "searcher",
+      "profile": "student-searcher",
+      "skills": [],
+      "allowed_tools": [
+        "rg",
+        "ast-grep",
+        "git"
+      ],
+      "gate_min": 0,
+      "gate_max": 24,
+      "escalation": [
+        "Cannot solve after 2 attempts \u2192 escalate to Teacher",
+        "Task difficulty exceeds gate \u2192 escalate immediately"
+      ],
+      "hermes_toolsets": [
+        "clarify",
+        "codegraph",
+        "cocoindex",
+        "file",
+        "memory",
+        "session_search",
+        "serena",
+        "skills",
+        "terminal"
+      ],
+      "schema_version": 1
+    },
+    "started_at": "2026-12-02T18:04:17.952193+00:00"
   }
 ]

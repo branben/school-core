@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from anchor_loader import Anchor, AnchorRegistry
-from scoring import GATES, ScoreStore
+from school_core.core.anchor_loader import Anchor, AnchorRegistry
+from school_core.core.scoring import GATES, ScoreStore
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────

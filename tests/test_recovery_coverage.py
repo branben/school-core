@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-import src.core.recovery as rec
+import school_core.core.recovery as rec
 
 
 # ---------------------------------------------------------------- Check

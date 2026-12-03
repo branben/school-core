@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from src.core.route_registry import audit_routes, resolve_route
+from school_core.core.route_registry import audit_routes, resolve_route
 
 
 def _skills(tmp_path):

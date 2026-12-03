@@ -1,0 +1,125 @@
+{
+  "entries": [
+    {
+      "type": "task_start",
+      "agent": "coder",
+      "domain": "_default",
+      "difficulty": "hard",
+      "role": "Senior",
+      "description": "coder started doing general coursework (challenging) — working",
+      "prompt_preview": "Write a function",
+      "status": "in_progress",
+      "id": 1,
+      "timestamp": "2026-12-03T00:47:25.849522+00:00"
+    },
+    {
+      "type": "task_finish",
+      "agent": "coder",
+      "domain": "_default",
+      "score": 55.0,
+      "success": true,
+      "gate_crossed": null,
+      "description": "coder finished doing general coursework (score 55)",
+      "status": "completed",
+      "id": 2,
+      "timestamp": "2026-12-03T00:47:26.509085+00:00"
+    },
+    {
+      "type": "task_start",
+      "agent": "coder",
+      "domain": "_default",
+      "difficulty": "hard",
+      "role": "Senior",
+      "description": "coder started doing general coursework (challenging) — working",
+      "prompt_preview": "Write a function",
+      "status": "in_progress",
+      "id": 3,
+      "timestamp": "2026-12-03T00:47:56.702547+00:00"
+    },
+    {
+      "type": "task_finish",
+      "agent": "coder",
+      "domain": "_default",
+      "score": 55.0,
+      "success": true,
+      "gate_crossed": null,
+      "description": "coder finished doing general coursework (score 55)",
+      "status": "completed",
+      "id": 4,
+      "timestamp": "2026-12-03T00:47:57.192058+00:00"
+    },
+    {
+      "type": "task_start",
+      "agent": "openhands",
+      "domain": "_default",
+      "difficulty": "diploma",
+      "role": "Senior",
+      "description": "openhands started doing general coursework (diploma) — working",
+      "prompt_preview": "Write a function",
+      "status": "in_progress",
+      "id": 5,
+      "timestamp": "2026-12-03T00:48:27.362234+00:00"
+    },
+    {
+      "type": "task_finish",
+      "agent": "openhands",
+      "domain": "_default",
+      "score": 0.0,
+      "success": true,
+      "gate_crossed": null,
+      "description": "openhands finished doing general coursework (score 0)",
+      "status": "completed",
+      "id": 6,
+      "timestamp": "2026-12-03T00:48:27.756535+00:00"
+    },
+    {
+      "type": "task_start",
+      "agent": "openhands",
+      "domain": "_default",
+      "difficulty": "diploma",
+      "role": "Senior",
+      "description": "openhands started doing general coursework (diploma) — working",
+      "prompt_preview": "Write a function",
+      "status": "in_progress",
+      "id": 7,
+      "timestamp": "2026-12-03T00:48:57.936850+00:00"
+    },
+    {
+      "type": "task_finish",
+      "agent": "openhands",
+      "domain": "_default",
+      "score": 0.0,
+      "success": true,
+      "gate_crossed": null,
+      "description": "openhands finished doing general coursework (score 0)",
+      "status": "completed",
+      "id": 8,
+      "timestamp": "2026-12-03T00:48:58.325437+00:00"
+    },
+    {
+      "type": "task_start",
+      "agent": "coder",
+      "domain": "_default",
+      "difficulty": "hard",
+      "role": "Senior",
+      "description": "coder started doing general coursework (challenging) — working",
+      "prompt_preview": "Write a function",
+      "status": "in_progress",
+      "id": 9,
+      "timestamp": "2026-12-03T00:49:28.522055+00:00"
+    },
+    {
+      "type": "task_finish",
+      "agent": "coder",
+      "domain": "_default",
+      "score": 55.0,
+      "success": true,
+      "gate_crossed": null,
+      "description": "coder finished doing general coursework (score 55)",
+      "status": "completed",
+      "id": 10,
+      "timestamp": "2026-12-03T00:49:29.013187+00:00"
+    }
+  ],
+  "last_updated": "2026-12-03T00:49:29.013260+00:00"
+}

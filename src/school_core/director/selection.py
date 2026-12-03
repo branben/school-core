@@ -11,17 +11,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from activity_log import get_log
-from anchor_loader import AnchorRegistry
-from context_orchestrator import DEFAULT_VAULT, enrich_prompt
-from decision_log import get_decision_log, DecisionType
-from executor import COMBO_MAP, get_role_for_domain
-from pipeline_metrics import PipelineMetrics
-from repo_reader import CACHE_DIR as _REPO_CACHE_DIR
+from school_core.sensors.activity_log import get_log
+from school_core.core.anchor_loader import AnchorRegistry
+from school_core.core.context_orchestrator import DEFAULT_VAULT, enrich_prompt
+from school_core.sensors.decision_log import get_decision_log, DecisionType
+from school_core.crew.executor import COMBO_MAP, get_role_for_domain
+from school_core.tools.pipeline_metrics import PipelineMetrics
+from school_core.core.repo_reader import CACHE_DIR as _REPO_CACHE_DIR
 from school_core.director.scoring import GATES
 from school_core.director.scoring import _check_readiness, _get_threshold  # noqa: F401
 from school_core.paths import REPO_ROOT
-from sleep_state import execute_sleep
+from school_core.crew.sleep_state import execute_sleep
 from training.lora_pipeline import has_adapter
 
 # ── Module state ──────────────────────────────────────────────────────────
@@ -58,7 +58,7 @@ def _now_iso() -> str:
 def _get_escalation_log():
     global _escalation_log
     if _escalation_log is None:
-        from escalation_log import EscalationLog
+        from school_core.sensors.escalation_log import EscalationLog
         _escalation_log = EscalationLog()
     return _escalation_log
 
@@ -171,7 +171,7 @@ def resolve_role(
     """
     if force_agent:
         canonical_role = get_role_for_domain(domain)
-        from resilience import force_agent_allowed
+        from school_core.core.resilience import force_agent_allowed
         if force_agent_allowed(force_agent, canonical_role,
                                 lora_twin=f"lora-{domain}"):
             return force_agent
@@ -448,7 +448,7 @@ def gate_and_readiness(
     Returns a result dict if the task should be blocked/escalated early,
     or None if execution should continue.
     """
-    from routing import route_task
+    from school_core.core.routing import route_task
 
     if difficulty not in GATES:
         raise ValueError(f"Invalid difficulty '{difficulty}'")
@@ -507,7 +507,7 @@ def _try_a2a_fallback(primary_role, prompt, system_prompt=None):
     openhands is not available.
     """
     # Late import so tests patching ``director.call_model`` still apply.
-    from director import call_model
+    from school_core.director import call_model
 
     if "openhands" not in COMBO_MAP:
         return None
@@ -533,7 +533,7 @@ def sleep(
 ) -> dict:
     """Execute sleep sequence for a session."""
     if store is None:
-        from scoring import ScoreStore
+        from school_core.core.scoring import ScoreStore
         store = ScoreStore()
     get_log().agent_sleep(agent=agent, session_id=session_id)
     return execute_sleep(
@@ -550,7 +550,7 @@ def sleep(
 
 def wake(session_id: str) -> dict:
     """Execute wake sequence for a session."""
-    from sleep_state import execute_wake
+    from school_core.crew.sleep_state import execute_wake
     result = execute_wake(session_id=session_id)
     if result.get("state"):
         get_log().agent_wake(agent=result["state"].agent, session_id=session_id)

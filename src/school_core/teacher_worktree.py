@@ -25,11 +25,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from adversarial_reviewer import AdversarialReviewer, LensType
+from school_core.review.adversarial_reviewer import AdversarialReviewer, LensType
 from bookbag import read_bookbag, locked_update_bookbag, list_bookbags
-from orca_executor import OrcaExecutionManager, OrcaUnavailableError
-from scoring import ScoreStore
-from sleep_state import execute_sleep, execute_wake
+from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
+from school_core.core.scoring import ScoreStore
+from school_core.crew.sleep_state import execute_sleep, execute_wake
 
 from school_core.soul import load_soul
 
@@ -165,7 +165,7 @@ class WorktreeLifecycle:
         Returns:
             Number of session files pruned.
         """
-        from sleep_state import SESSIONS_DIR, CONSOLIDATION_DIR
+        from school_core.crew.sleep_state import SESSIONS_DIR, CONSOLIDATION_DIR
 
         pruned = 0
         session_prefix = f"{self.session_id}.json"

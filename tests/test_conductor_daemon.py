@@ -193,7 +193,7 @@ class TestLaunchServe:
              patch("school_core.conductor.daemon._send_to_terminal"), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
              patch("conductor.load_config", return_value={"target_repos": []}), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock())
             _launch_serve(state_path=state_path)
         for c in mock_mgr._run_orca.call_args_list:
@@ -209,7 +209,7 @@ class TestLaunchServe:
              patch("school_core.conductor.daemon._send_to_terminal", side_effect=lambda h, t, e=True: sent.append(t)), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
              patch("conductor.load_config", return_value={"target_repos": []}), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock())
             _launch_serve(state_path=state_path)
         assert len(sent) == 2
@@ -226,7 +226,7 @@ class TestLaunchServe:
              patch("school_core.conductor.daemon._send_to_terminal"), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
              patch("conductor.load_config", return_value={"target_repos": []}), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock())
             _launch_serve(state_path=state_path)
         state = load_serve_state(state_path)
@@ -242,7 +242,7 @@ class TestLaunchServe:
              patch("school_core.conductor.daemon._send_to_terminal"), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations") as mc, \
              patch("conductor.load_config", return_value={"target_repos": []}), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock())
             _launch_serve(state_path=state_path)
         mc.assert_called_once()
@@ -257,7 +257,7 @@ class TestTeardownServe:
         }, state_path)
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=state_path)
         closed = [c.args[0] for c in mock_mgr.close_terminal.call_args_list]
@@ -270,7 +270,7 @@ class TestTeardownServe:
         assert state_path.exists()
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=state_path)
         assert not state_path.exists()
@@ -278,7 +278,7 @@ class TestTeardownServe:
     def test_teardown_best_effort_when_state_missing(self, tmp_path, mock_mgr):
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=tmp_path / "missing.json")
 
@@ -287,7 +287,7 @@ class TestTeardownServe:
         save_serve_state({"principal_terminal_handle": "h-only"}, state_path)
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=state_path)
         closed = [c.args[0] for c in mock_mgr.close_terminal.call_args_list]
@@ -309,7 +309,7 @@ class TestTeacherBothLoopOnce:
         def fake_sleep(_):
             raise KeyboardInterrupt()
         monkeypatch.setattr("school_core.conductor.daemon.time.sleep", fake_sleep)
-        with patch("conductor.TeacherWorktree", return_value=ft):
+        with patch("school_core.conductor.daemon.TeacherWorktree", return_value=ft):
             teacher_both_loop(_args(teacher_both_daemon=True, once=True, daemon_interval=1))
         assert called["n"] == 2
 
@@ -322,7 +322,7 @@ class TestTeacherBothLoopOnce:
         ft.boot = MagicMock()
         ft.close = MagicMock()
         ft.review_cycle = MagicMock(return_value=0)
-        with patch("conductor.TeacherWorktree", return_value=ft):
+        with patch("school_core.conductor.daemon.TeacherWorktree", return_value=ft):
             teacher_both_loop(_args(teacher_both_daemon=True, once=True, daemon_interval=1))
         ft.review_cycle.assert_not_called()
 
@@ -482,7 +482,7 @@ class TestTeardownWithGc:
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
              patch("school_core.conductor.daemon._gc_terminals") as mock_gc, \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=state_path)
         mock_gc.assert_called()
@@ -495,7 +495,7 @@ class TestTeardownWithGc:
         with patch("school_core.conductor.daemon.OrcaExecutionManager", return_value=mock_mgr), \
              patch("school_core.conductor.daemon._cleanup_legacy_automations", return_value=0), \
              patch("school_core.conductor.daemon._gc_terminals", return_value=0), \
-             patch("conductor.TeacherWorktree") as MockTW:
+             patch("school_core.conductor.daemon.TeacherWorktree") as MockTW:
             MockTW.return_value = MagicMock(boot=MagicMock(), close=MagicMock())
             _teardown_serve(state_path=state_path)
         assert not state_path.exists()

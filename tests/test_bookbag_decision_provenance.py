@@ -24,8 +24,8 @@ import unittest
 import unittest.mock as mock
 
 import bookbag
-import src.core.director as director
-from src.review.adversarial_reviewer import ReviewResult, Verdict
+import school_core.director as director
+from school_core.review.adversarial_reviewer import ReviewResult, Verdict
 
 
 class _Judge:

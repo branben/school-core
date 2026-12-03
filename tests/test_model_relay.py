@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from src.tools.model_relay import (
+from school_core.tools.model_relay import (
     ModelRelayBlocked,
     RelayPolicy,
     TaskScopedModelRelay,

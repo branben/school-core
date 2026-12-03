@@ -1,6 +1,6 @@
 """Behavioral tests for exact-SHA CI and approval verification."""
 
-from src.review.exact_sha_verifier import (
+from school_core.review.exact_sha_verifier import (
     CheckRun,
     HumanApproval,
     PullRequestSnapshot,

@@ -8,9 +8,9 @@ from http.server import HTTPServer
 
 import pytest
 
-import src.sensors.activity_server as activity_server
-import src.bridge.beads_workspace as beads_workspace
-from src.sensors.activity_server import ActivityHandler
+import school_core.sensors.activity_server as activity_server
+import school_core.bridge.beads_workspace as beads_workspace
+from school_core.sensors.activity_server import ActivityHandler
 
 
 NOW = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)

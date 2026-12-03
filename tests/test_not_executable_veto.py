@@ -18,11 +18,11 @@ from unittest.mock import patch
 
 import pytest
 
-import src.core.director as director
-from src.core.director import _run_two_judge_review
-from src.review.adversarial_reviewer import ReviewResult, Verdict
+import school_core.director as director
+from school_core.director import _run_two_judge_review
+from school_core.review.adversarial_reviewer import ReviewResult, Verdict
 from bookbag import write_bookbag
-from src.crew.orca_executor import CodeExtractor, ExecutionResult
+from school_core.crew.orca_executor import CodeExtractor, ExecutionResult
 
 
 # ── Fakes ─────────────────────────────────────────────────────────────────────
@@ -97,19 +97,19 @@ def _run_review(monkeypatch, tmp_path, output, bead):
         repo=_REPO,
     )
     monkeypatch.setattr(
-        "src.core.director._resolve_repo_path",
+        "school_core.director._resolve_repo_path",
         lambda repo, explicit_path=None: tmp_path,
     )
     monkeypatch.setattr(
-        "src.core.director.run_verify_gate",
+        "school_core.director.run_verify_gate",
         lambda repo_path, project_verify=None, **kwargs: {
             "passed": True, "failures": [], "ran": 1,
         },
     )
     with (
-        patch("src.core.director.AdversarialReviewer", _FakeReviewer),
-        patch("src.core.director.OrcaExecutionManager", _FakeOrcaWithCheck),
-        patch("src.core.director.call_model", side_effect=RuntimeError("no model in tests")),
+        patch("school_core.director.AdversarialReviewer", _FakeReviewer),
+        patch("school_core.director.OrcaExecutionManager", _FakeOrcaWithCheck),
+        patch("school_core.director.call_model", side_effect=RuntimeError("no model in tests")),
     ):
         return _run_two_judge_review(
             bead=bead,
@@ -302,19 +302,19 @@ class TestVetoNonExecutable:
             repo=_REPO,
         )
         monkeypatch.setattr(
-            "src.core.director._resolve_repo_path",
+            "school_core.director._resolve_repo_path",
             lambda repo, explicit_path=None: tmp_path,
         )
         monkeypatch.setattr(
-            "src.core.director.run_verify_gate",
+            "school_core.director.run_verify_gate",
             lambda repo_path, project_verify=None, **kwargs: {
                 "passed": True, "failures": [], "ran": 1,
             },
         )
         with (
-            patch("src.core.director.AdversarialReviewer", _FakeReviewer),
-            patch("src.core.director.OrcaExecutionManager", _FakeOrcaRuntimeError),
-            patch("src.core.director.call_model", side_effect=RuntimeError("no model in tests")),
+            patch("school_core.director.AdversarialReviewer", _FakeReviewer),
+            patch("school_core.director.OrcaExecutionManager", _FakeOrcaRuntimeError),
+            patch("school_core.director.call_model", side_effect=RuntimeError("no model in tests")),
         ):
             result = _run_two_judge_review(
                 bead="bead-runtime",

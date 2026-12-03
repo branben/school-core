@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.crew.sleep_state import (
+from school_core.crew.sleep_state import (
     SleepState,
     ConsolidationArtifact,
     SessionNotFoundError,
@@ -20,7 +20,7 @@ from src.crew.sleep_state import (
     load_consolidation,
     read_library_log,
 )
-from src.core.scoring import ScoreStore
+from school_core.core.scoring import ScoreStore
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -30,9 +30,9 @@ def tmp_sessions_dir(tmp_path, monkeypatch):
     """Redirect all session paths to a temp directory."""
     sessions_dir = tmp_path / "sessions"
     consolidation_dir = sessions_dir / "consolidation"
-    monkeypatch.setattr("src.crew.sleep_state.SESSIONS_DIR", sessions_dir)
-    monkeypatch.setattr("src.crew.sleep_state.CONSOLIDATION_DIR", consolidation_dir)
-    monkeypatch.setattr("src.crew.sleep_state.LIBRARY_LOG_PATH", sessions_dir / "library_log.yaml")
+    monkeypatch.setattr("school_core.crew.sleep_state.SESSIONS_DIR", sessions_dir)
+    monkeypatch.setattr("school_core.crew.sleep_state.CONSOLIDATION_DIR", consolidation_dir)
+    monkeypatch.setattr("school_core.crew.sleep_state.LIBRARY_LOG_PATH", sessions_dir / "library_log.yaml")
     return sessions_dir
 
 

@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from src.review.adversarial_reviewer import (
+from school_core.review.adversarial_reviewer import (
     DEFAULT_REVIEW_STANDARD_PATH,
     AdversarialReviewer,
     LensType,

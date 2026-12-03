@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from src.bridge.candidate_manifest import CandidateStore, create_candidate
-from src.bridge.candidate_pr import (
+from school_core.bridge.candidate_manifest import CandidateStore, create_candidate
+from school_core.bridge.candidate_pr import (
     CandidatePublicationError,
     ProviderWriteError,
     PublicationResult,
     publish_candidate_pr,
 )
-from src.bridge.pr_provider import (
+from school_core.bridge.pr_provider import (
     GitHubCliPublisher,
     PrPublicationPending,
     PrStateStore,

@@ -10,10 +10,10 @@ from __future__ import annotations
 from typing import Optional
 
 from bookbag import list_bookbags_full, read_bookbag, wait_for_verdicts
-from director import evaluate_and_update
-from leaf import StudentLeaf
-from orca_executor import OrcaExecutionManager, OrcaUnavailableError
-from principal_doubt import run_doubt_cycle
+from school_core.director import evaluate_and_update
+from school_core.core.leaf import StudentLeaf
+from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
+from school_core.tools.principal_doubt import run_doubt_cycle
 
 from school_core.conductor.daemon import _boot_teachers, _shutdown_teachers
 from school_core.conductor.review import _persist_acceptance, _validate_verdict

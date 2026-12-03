@@ -8,7 +8,7 @@ human replies by quoting the card (default in most email clients), those lines
 appear inside the HUMAN's message and must never be parsed as commands.
 """
 
-from src.agentmail_poller import _parse_approval
+from school_core.agentmail_poller import _parse_approval
 
 
 class TestParseApproval:

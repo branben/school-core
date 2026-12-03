@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Optional
 
 from bookbag import list_bookbags, read_bookbag
-from github_fetcher import load_config
-from orca_executor import OrcaExecutionManager, OrcaUnavailableError
-from scoring import ScoreStore
-from teacher import TeacherWorktree
+from school_core.tools.github_fetcher import load_config
+from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
+from school_core.core.scoring import ScoreStore
+from school_core.tools.teacher import TeacherWorktree
 
 from school_core.principal import DOMAIN_ROLE, _principal_dispatch
 
@@ -574,17 +574,47 @@ def orca_automations_remove(name: str) -> None:
                 print(f"  ⚠️ automation remove '{name}' failed — {e}")
 
 
+def _hermes_cronjob_exists(name: str) -> bool:
+    """True when a Hermes cron job called ``name`` exists in any profile.
+
+    ``hermes cron create --name X`` does NOT update in place: it appends a
+    brand-new job every call. That is how ten identical
+    ``agent-school-teacher-coo-<repo>`` jobs and eight CTO ones accumulated
+    (all on ``*/5 * * * *``), each firing the same review at the same minute
+    and each reporting its own failure. Boot must check first.
+    """
+    home = Path.home() / ".hermes"
+    candidates = [home / "cron" / "jobs.json"]
+    candidates += sorted((home / "profiles").glob("*/cron/jobs.json"))
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        jobs = data.get("jobs", data) if isinstance(data, dict) else data
+        if isinstance(jobs, dict):
+            jobs = list(jobs.values())
+        for job in jobs or []:
+            if isinstance(job, dict) and job.get("name") == name:
+                return True
+    return False
+
+
 def _create_hermes_cronjob(*, name: str, script: str, schedule: str) -> None:
-    """Register (or update) a Hermes no-agent cronjob — a plain shell script on a schedule.
+    """Register a Hermes no-agent cronjob — a plain shell script on a schedule.
 
     These jobs run ``script`` via the cron scheduler directly (no LLM agent,
     no TUI session). Each tick: shell process spawns, runs the script, exits.
     No accumulation. Used by ``_boot_teachers`` for the CTO/COO review passes.
 
     Uses the ``hermes cron`` CLI via subprocess (available even when
-    ``conductor.py`` runs outside a Hermes agent context). If the cronjob
-    already exists with the same name, it is updated in-place.
+    ``conductor.py`` runs outside a Hermes agent context). Registration is
+    idempotent: an existing job with the same name is left alone rather than
+    duplicated (``hermes cron create`` always adds a new row).
     """
+    if _hermes_cronjob_exists(name):
+        print(f"  ↺ teacher: cronjob {name} already registered — left as-is")
+        return
     try:
         subprocess.run(
             ["hermes", "cron", "create",

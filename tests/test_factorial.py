@@ -1,8 +1,8 @@
-"""Tests for src.math.factorial."""
+"""Tests for school_core.math.factorial."""
 
 import pytest
 
-from src.math.factorial import factorial
+from school_core.math.factorial import factorial
 
 
 def test_factorial_zero():

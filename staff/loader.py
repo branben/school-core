@@ -11,7 +11,7 @@ from typing import Optional
 from staff.plugin import PluginTrust
 
 
-from src.core.scoring import ScoreRecommendation
+from school_core.core.scoring import ScoreRecommendation
 
 
 @dataclass

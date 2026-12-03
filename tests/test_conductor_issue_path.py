@@ -23,7 +23,7 @@ def test_persist_issue_route_writes_full_contract():
         writes.append((bead, repo, fields))
         return fields
 
-    with patch.object(conductor, "locked_update_bookbag", side_effect=writer):
+    with patch("school_core.conductor.dispatch.locked_update_bookbag", side_effect=writer):
         route = conductor._persist_issue_route(
             "bead-1",
             "branben/school-core",
@@ -42,7 +42,7 @@ def test_persist_issue_route_writes_full_contract():
 
 
 def test_persist_issue_route_blocks_signal_when_writer_fails():
-    with patch.object(conductor, "locked_update_bookbag", return_value=None):
+    with patch("school_core.conductor.dispatch.locked_update_bookbag", return_value=None):
         with pytest.raises(RuntimeError, match="ready signal withheld"):
             conductor._persist_issue_route(
                 "bead-1",
@@ -52,7 +52,7 @@ def test_persist_issue_route_blocks_signal_when_writer_fails():
 
 
 def test_prepare_issue_context_fails_closed_on_clone_failure():
-    with patch("src.core.repo_reader.clone_repo", side_effect=RuntimeError("network down")):
+    with patch("school_core.core.repo_reader.clone_repo", side_effect=RuntimeError("network down")):
         with pytest.raises(RuntimeError, match="could not clone target repo"):
             conductor._prepare_issue_context("branben/school-core", "Fix a bug")
 
@@ -60,12 +60,12 @@ def test_prepare_issue_context_fails_closed_on_clone_failure():
 def test_record_issue_dispatch_failure_without_bead_writes_last_run_and_alerts(tmp_path):
     last_run = tmp_path / "last_run.json"
     with (
-        patch.object(conductor, "__file__", str(tmp_path / "conductor.py")),
-        patch.object(conductor, "notify_issue_alert") as notify,
+        patch("school_core.conductor.dispatch.__file__", str(tmp_path / "a" / "b" / "c" / "conductor.py"), create=True),
+        patch("school_core.tools.school_mail.notify_issue_alert") as notify,
     ):
         # The helper's path is module-relative, so create the expected data dir
         # beside the patched module path.
-        (tmp_path / "data").mkdir(exist_ok=True)
+        (tmp_path / "a" / "data").mkdir(parents=True, exist_ok=True)
         conductor._record_issue_dispatch_failure(
             None,
             "branben/school-core",
@@ -74,7 +74,7 @@ def test_record_issue_dispatch_failure_without_bead_writes_last_run_and_alerts(t
             issue_title="Fix the issue",
         )
 
-    last_run = tmp_path / "data" / "last_run.json"
+    last_run = tmp_path / "a" / "data" / "last_run.json"
     assert last_run.exists()
     record = last_run.read_text()
     assert '"status": "school-failed"' in record
@@ -91,8 +91,8 @@ def test_record_issue_dispatch_failure_without_bead_writes_last_run_and_alerts(t
 
 def test_prepare_issue_context_keeps_clone_when_reader_fails(tmp_path):
     with (
-        patch("src.core.repo_reader.clone_repo", return_value=tmp_path),
-        patch("src.core.repo_reader.build_codebase_context", side_effect=RuntimeError("reader down")),
+        patch("school_core.core.repo_reader.clone_repo", return_value=tmp_path),
+        patch("school_core.core.repo_reader.build_codebase_context", side_effect=RuntimeError("reader down")),
     ):
         target_path, context = conductor._prepare_issue_context("branben/school-core", "Fix a bug")
 
@@ -125,10 +125,10 @@ def test_sync_issue_entrypoint_forwards_target_clone_and_context(tmp_path):
         })
 
     with (
-        patch.object(conductor, "fetch_single_issue", return_value=issue),
-        patch.object(conductor, "_resolve_agent", return_value="coder"),
-        patch.object(conductor, "_prepare_issue_context", return_value=(tmp_path, "Repository context")),
-        patch.object(conductor, "_run_single_task", side_effect=capture_run),
+        patch("school_core.conductor.dispatch.fetch_single_issue", return_value=issue),
+        patch("school_core.principal._resolve_agent", return_value="coder"),
+        patch("school_core.conductor.dispatch._prepare_issue_context", return_value=(tmp_path, "Repository context")),
+        patch("school_core.conductor.dispatch._run_single_task", side_effect=capture_run),
     ):
         conductor._run_issue(args, MagicMock())
 
@@ -154,15 +154,14 @@ def test_sync_issue_returned_failure_is_durable_and_alerted(tmp_path):
     }
 
     with (
-        patch.object(conductor, "fetch_single_issue", return_value=issue),
-        patch.object(conductor, "_resolve_agent", return_value="coder"),
-        patch.object(conductor, "_prepare_issue_context", return_value=(tmp_path, "")),
-        patch.object(
-            conductor,
-            "_run_single_task",
+        patch("school_core.conductor.dispatch.fetch_single_issue", return_value=issue),
+        patch("school_core.principal._resolve_agent", return_value="coder"),
+        patch("school_core.conductor.dispatch._prepare_issue_context", return_value=(tmp_path, "")),
+        patch(
+            "school_core.conductor.dispatch._run_single_task",
             return_value={"status": "error", "error": "gateway hiccup"},
         ),
-        patch.object(conductor, "_record_issue_dispatch_failure") as record,
+        patch("school_core.conductor.dispatch._record_issue_dispatch_failure") as record,
     ):
         conductor._run_issue(args, MagicMock())
 
@@ -188,11 +187,11 @@ def test_sync_issue_dispatch_failure_is_durable_and_alerted(tmp_path):
     }
 
     with (
-        patch.object(conductor, "fetch_single_issue", return_value=issue),
-        patch.object(conductor, "_resolve_agent", return_value="coder"),
-        patch.object(conductor, "_prepare_issue_context", return_value=(tmp_path, "")),
-        patch.object(conductor, "_run_single_task", side_effect=RuntimeError("route write failed")),
-        patch.object(conductor, "_record_issue_dispatch_failure") as record,
+        patch("school_core.conductor.dispatch.fetch_single_issue", return_value=issue),
+        patch("school_core.principal._resolve_agent", return_value="coder"),
+        patch("school_core.conductor.dispatch._prepare_issue_context", return_value=(tmp_path, "")),
+        patch("school_core.conductor.dispatch._run_single_task", side_effect=RuntimeError("route write failed")),
+        patch("school_core.conductor.dispatch._record_issue_dispatch_failure") as record,
     ):
         conductor._run_issue(args, MagicMock())
 
@@ -211,9 +210,9 @@ def test_principal_dispatch_does_not_route_or_signal_failed_leaf(tmp_path):
         return {"status": "error", "error": "gateway hiccup", "bead": "failed-bead"}
 
     with (
-        patch.object(conductor, "run_leaf", side_effect=fake_run_leaf),
-        patch.object(conductor, "_persist_issue_route", side_effect=lambda *args, **kwargs: events.append("route")),
-        patch.object(conductor, "BookbagSignal") as signal,
+        patch("school_core.core.leaf.run_leaf", side_effect=fake_run_leaf),
+        patch("school_core.conductor.dispatch._persist_issue_route", side_effect=lambda *args, **kwargs: events.append("route")),
+        patch("bookbag.BookbagSignal") as signal,
     ):
         result = conductor._principal_dispatch(
             task="Fix the issue",
@@ -267,9 +266,9 @@ def test_sync_dispatch_persists_route_before_ready_and_uses_target_clone(tmp_pat
         return route
 
     with (
-        patch.object(conductor, "run_leaf", side_effect=fake_run_leaf),
-        patch.object(conductor, "_persist_issue_route", side_effect=fake_persist),
-        patch.object(conductor, "BookbagSignal", FakeSignal),
+        patch("school_core.core.leaf.run_leaf", side_effect=fake_run_leaf),
+        patch("school_core.conductor.dispatch._persist_issue_route", side_effect=fake_persist),
+        patch("bookbag.BookbagSignal", FakeSignal),
     ):
         out = conductor._principal_dispatch(
             task="Fix the issue",
@@ -294,8 +293,8 @@ def test_sync_dispatch_persists_route_before_ready_and_uses_target_clone(tmp_pat
 def test_async_teacher_boot_exception_records_pre_bead_failure():
     args = SimpleNamespace(task="Fix", domain="code-implementation", difficulty="medium", handoff_timeout=1)
     with (
-        patch.object(conductor, "_boot_teachers", side_effect=RuntimeError("orca down")),
-        patch.object(conductor, "_record_issue_dispatch_failure") as record,
+        patch("school_core.conductor.daemon._boot_teachers", side_effect=RuntimeError("orca down")),
+        patch("school_core.conductor.dispatch._record_issue_dispatch_failure") as record,
     ):
         conductor._run_issue_async(
             args,
@@ -330,19 +329,20 @@ def test_signal_write_then_raise_does_not_overwrite_failure(tmp_path):
     signal.check.return_value = True
 
     def real_signal_call():
-        conductor.BookbagSignal(leaf.bead, repo="branben/school-core").ready()
+        import school_core.conductor.dispatch as _d
+        _d.BookbagSignal(leaf.bead, repo="branben/school-core").ready()
 
     leaf.signal_ready.side_effect = real_signal_call
 
     with (
-        patch.object(conductor, "load_principal_soul", return_value="Principal"),
-        patch.object(conductor, "_boot_teachers", return_value=teachers),
-        patch.object(conductor, "_prepare_issue_context", return_value=(tmp_path, "")),
-        patch.object(conductor, "StudentLeaf", return_value=leaf),
-        patch.object(conductor, "_persist_issue_route", return_value=route),
-        patch.object(conductor, "BookbagSignal", return_value=signal),
-        patch.object(conductor, "_record_issue_dispatch_failure") as record,
-        patch.object(conductor, "_shutdown_teachers"),
+        patch("school_core.principal.load_principal_soul", return_value="Principal"),
+        patch("school_core.conductor.daemon._boot_teachers", return_value=teachers),
+        patch("school_core.conductor.dispatch._prepare_issue_context", return_value=(tmp_path, "")),
+        patch("school_core.conductor.dispatch.StudentLeaf", return_value=leaf),
+        patch("school_core.conductor.dispatch._persist_issue_route", return_value=route),
+        patch("school_core.conductor.dispatch.BookbagSignal", return_value=signal),
+        patch("school_core.conductor.dispatch._record_issue_dispatch_failure") as record,
+        patch("school_core.conductor.daemon._shutdown_teachers"),
     ):
         conductor._run_issue_async(args, MagicMock(), "coder", target_repo="branben/school-core", issue_number=42, issue_title="Fix")
 
@@ -375,14 +375,14 @@ def test_async_issue_failure_persists_terminal_status_and_alerts(tmp_path):
         return fields
 
     with (
-        patch.object(conductor, "load_principal_soul", return_value="Principal"),
-        patch.object(conductor, "_boot_teachers", return_value=teachers),
-        patch("src.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
-        patch("src.core.repo_reader.build_codebase_context", return_value="Repository context"),
-        patch.object(conductor, "StudentLeaf", return_value=leaf),
-        patch.object(conductor, "locked_update_bookbag", side_effect=record_write),
-        patch.object(conductor, "notify_issue_alert") as notify,
-        patch.object(conductor, "_shutdown_teachers"),
+        patch("school_core.principal.load_principal_soul", return_value="Principal"),
+        patch("school_core.conductor.daemon._boot_teachers", return_value=teachers),
+        patch("school_core.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
+        patch("school_core.core.repo_reader.build_codebase_context", return_value="Repository context"),
+        patch("school_core.conductor.dispatch.StudentLeaf", return_value=leaf),
+        patch("school_core.conductor.dispatch.locked_update_bookbag", side_effect=record_write),
+        patch("school_core.tools.school_mail.notify_issue_alert") as notify,
+        patch("school_core.conductor.daemon._shutdown_teachers"),
     ):
         conductor._run_issue_async(
             args,
@@ -450,21 +450,21 @@ def test_async_issue_path_persists_route_after_context_enrichment(tmp_path):
     task_shape = conductor._issue_task_shape({"title": args.task})
 
     with (
-        patch.object(conductor, "load_principal_soul", return_value="Principal"),
-        patch.object(conductor, "_boot_teachers", return_value=teachers),
-        patch("src.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
-        patch("src.core.repo_reader.build_codebase_context", return_value="Repository context"),
-        patch.object(conductor, "StudentLeaf", return_value=leaf),
-        patch.object(conductor, "_persist_issue_route", return_value=route) as persist_route,
-        patch.object(conductor, "run_entire_review", return_value={"status": "skipped", "findings": []}),
-        patch.object(conductor, "wait_for_verdicts", return_value=("PASS", "PASS")),
-        patch.object(conductor, "read_bookbag", return_value=bag),
-        patch.object(conductor, "_persist_acceptance", return_value=True),
-        patch.object(conductor, "_validate_verdict"),
-        patch.object(conductor, "_compute_task_score", return_value=80),
-        patch.object(conductor, "evaluate_and_update", return_value={"old_score": 70, "new_score": 80}),
-        patch.object(conductor, "notify_verdict"),
-        patch.object(conductor, "_shutdown_teachers"),
+        patch("school_core.principal.load_principal_soul", return_value="Principal"),
+        patch("school_core.conductor.daemon._boot_teachers", return_value=teachers),
+        patch("school_core.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
+        patch("school_core.core.repo_reader.build_codebase_context", return_value="Repository context"),
+        patch("school_core.conductor.dispatch.StudentLeaf", return_value=leaf),
+        patch("school_core.conductor.dispatch._persist_issue_route", return_value=route) as persist_route,
+        patch("school_core.conductor.dispatch.run_entire_review", return_value={"status": "skipped", "findings": []}),
+        patch("school_core.conductor.dispatch.wait_for_verdicts", return_value=("PASS", "PASS")),
+        patch("school_core.conductor.dispatch.read_bookbag", return_value=bag),
+        patch("school_core.conductor.dispatch._persist_acceptance", return_value=True),
+        patch("school_core.conductor.dispatch._validate_verdict"),
+        patch("school_core.conductor.scoring._compute_task_score", return_value=80),
+        patch("school_core.conductor.dispatch.evaluate_and_update", return_value={"old_score": 70, "new_score": 80}),
+        patch("school_core.tools.school_mail.notify_verdict"),
+        patch("school_core.conductor.daemon._shutdown_teachers"),
     ):
         conductor._run_issue_async(
             args,
@@ -545,15 +545,14 @@ def test_async_entire_persist_lock_timeout_refuses_acceptance(tmp_path):
         return fields
 
     with (
-        patch.object(conductor, "load_principal_soul", return_value="Principal"),
-        patch.object(conductor, "_boot_teachers", return_value=teachers),
-        patch("src.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
-        patch("src.core.repo_reader.build_codebase_context", return_value="Repository context"),
-        patch.object(conductor, "StudentLeaf", return_value=leaf),
-        patch.object(conductor, "_persist_issue_route", return_value=route),
-        patch.object(
-            conductor,
-            "run_entire_review",
+        patch("school_core.principal.load_principal_soul", return_value="Principal"),
+        patch("school_core.conductor.daemon._boot_teachers", return_value=teachers),
+        patch("school_core.core.repo_reader.clone_repo", return_value=tmp_path / "target"),
+        patch("school_core.core.repo_reader.build_codebase_context", return_value="Repository context"),
+        patch("school_core.conductor.dispatch.StudentLeaf", return_value=leaf),
+        patch("school_core.conductor.dispatch._persist_issue_route", return_value=route),
+        patch(
+            "school_core.conductor.dispatch.run_entire_review",
             return_value={
                 "status": "fail",
                 "findings": [
@@ -565,14 +564,14 @@ def test_async_entire_persist_lock_timeout_refuses_acceptance(tmp_path):
                 ],
             },
         ),
-        patch.object(conductor, "wait_for_verdicts", return_value=("PASS", "PASS")),
-        patch.object(conductor, "read_bookbag", return_value=bag),
-        patch.object(conductor, "_validate_verdict"),
-        patch.object(conductor, "_compute_task_score", return_value=80),
-        patch.object(conductor, "evaluate_and_update", return_value={"old_score": 70, "new_score": 80}),
-        patch.object(conductor, "notify_verdict") as notify,
-        patch.object(conductor, "locked_update_bookbag", side_effect=flaky_writer),
-        patch.object(conductor, "_shutdown_teachers"),
+        patch("school_core.conductor.dispatch.wait_for_verdicts", return_value=("PASS", "PASS")),
+        patch("school_core.conductor.dispatch.read_bookbag", return_value=bag),
+        patch("school_core.conductor.dispatch._validate_verdict"),
+        patch("school_core.conductor.scoring._compute_task_score", return_value=80),
+        patch("school_core.conductor.dispatch.evaluate_and_update", return_value={"old_score": 70, "new_score": 80}),
+        patch("school_core.tools.school_mail.notify_verdict") as notify,
+        patch("school_core.conductor.review.locked_update_bookbag", side_effect=flaky_writer),
+        patch("school_core.conductor.daemon._shutdown_teachers"),
     ):
         conductor._run_issue_async(
             args,

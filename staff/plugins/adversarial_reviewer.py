@@ -9,7 +9,7 @@ from typing import Optional
 
 from staff.plugin import StaffPlugin, StaffContext, StaffResult, PluginTrust
 from staff.sandbox import StaffSandbox, SandboxError
-from src.core.scoring import ScoreRecommendation
+from school_core.core.scoring import ScoreRecommendation
 
 
 class AdversarialReviewerPlugin(StaffPlugin):

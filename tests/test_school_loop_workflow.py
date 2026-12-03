@@ -327,10 +327,10 @@ def test_scripts_invoked_by_path_do_not_use_dotted_src_imports():
     """A script run by path gets its OWN dir on sys.path[0], not the repo root.
 
     `python src/tools/populate_board_cache.py` puts `src/tools/` on sys.path[0],
-    so its module-level `from src.tools.repo_default import default_repo` raised
+    so its module-level `from school_core.tools.repo_default import default_repo` raised
     ModuleNotFoundError and the board cache was never written — while the step
     still exited non-zero for a reason unrelated to the board. Run such scripts
-    as `python -m src.tools.<name>` from the repo root, or keep them stdlib-only.
+    as `python -m school_core.tools.<name>` from the repo root, or keep them stdlib-only.
     """
     root = Path(__file__).parents[1]
     offenders = []
@@ -360,7 +360,7 @@ def test_board_cache_step_uses_module_invocation():
         for step in job.get("steps", [])
         if isinstance(step.get("run"), str)
     ]
-    assert any("-m src.tools.populate_board_cache" in r for r in runs), (
+    assert any("-m school_core.tools.populate_board_cache" in r for r in runs), (
         "no step runs populate_board_cache as a module"
     )
     assert not any(

@@ -31,7 +31,7 @@ class AgentMailClientAdapter(AgentMailAdapter):
     ) -> dict:
         """Send a message via the AgentMail API."""
         try:
-            from agentmail_client import req, resolve_dest_inbox
+            from school_core.tools.agentmail_client import req, resolve_dest_inbox
 
             inbox = resolve_dest_inbox()
             return req(
@@ -45,7 +45,7 @@ class AgentMailClientAdapter(AgentMailAdapter):
     def get_inboxes(self) -> list[dict]:
         """Get available inboxes."""
         try:
-            from agentmail_client import req
+            from school_core.tools.agentmail_client import req
             res = req("GET", "/inboxes")
             return res.get("inboxes", []) if isinstance(res, dict) else []
         except Exception as e:
@@ -54,7 +54,7 @@ class AgentMailClientAdapter(AgentMailAdapter):
     def resolve_dest_inbox(self) -> str:
         """Resolve the destination inbox."""
         try:
-            from agentmail_client import resolve_dest_inbox
+            from school_core.tools.agentmail_client import resolve_dest_inbox
             return resolve_dest_inbox()
         except Exception as e:
             raise AgentMailError(f"Failed to resolve inbox: {e}") from e

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from src.entire_review import _get_entire_path, run_entire_review
+from school_core.entire_review import _get_entire_path, run_entire_review
 
 
 def _init_git_repo(repo_path: Path) -> None:

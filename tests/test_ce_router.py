@@ -172,7 +172,7 @@ def test_route_decision_overlay_cap_is_deterministic():
 def test_dispatch_attaches_chosen_skill():
     fake_result = {"status": "success", "agent": "coder", "bead": "bead-xyz",
                    "domain": "python-coding"}
-    import leaf
+    import school_core.core.leaf as leaf
     import school_core.conductor.dispatch as dispatch_mod
     with patch.object(leaf, "run_leaf", return_value=fake_result) as leaf_mock, \
          patch.object(dispatch_mod, "locked_update_bookbag", MagicMock()) as w:
@@ -210,7 +210,7 @@ def test_dispatch_persists_full_route_contract():
         is_curiosity_driven=True,
         requires_human_gate=True,
     )
-    import leaf
+    import school_core.core.leaf as leaf
     import school_core.conductor.dispatch as dispatch_mod
     with (
         patch.object(leaf, "run_leaf", return_value=fake_result),
@@ -239,7 +239,7 @@ def test_dispatch_chosen_skill_reflects_task_shape():
     fake_result = {"status": "success", "agent": "coder", "bead": "bead-f",
                    "domain": "python-coding"}
     shape = classify_task(has_failed_gate=True)
-    import leaf
+    import school_core.core.leaf as leaf
     import school_core.conductor.dispatch as dispatch_mod
     with patch.object(leaf, "run_leaf", return_value=fake_result), \
          patch.object(dispatch_mod, "locked_update_bookbag", MagicMock()):

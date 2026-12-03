@@ -31,7 +31,7 @@ Test roles, stated honestly:
 
 from unittest.mock import patch
 
-from src.bridge.pr_creator import create_pr_for_issue
+from school_core.bridge.pr_creator import create_pr_for_issue
 
 
 def _issue() -> dict:
@@ -48,8 +48,8 @@ def _task() -> dict:
 
 
 class TestPublicationGuard:
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_accepted_false_refuses_to_publish(self, mock_gh, mock_api, capsys):
         """RED → GREEN. A rejected review must not produce a PR URL.
 
@@ -73,8 +73,8 @@ class TestPublicationGuard:
         mock_api.assert_not_called()
         assert "refusing to open a PR" in capsys.readouterr().err
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_critical_entire_finding_refuses_to_publish(self, mock_gh, mock_api):
         """RED → GREEN. A CRITICAL entire-sensor finding is an automatic veto."""
         url = create_pr_for_issue(
@@ -98,8 +98,8 @@ class TestPublicationGuard:
         mock_gh.assert_not_called()
         mock_api.assert_not_called()
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_high_entire_finding_refuses_to_publish(self, mock_gh, mock_api):
         """RED → GREEN. A HIGH entire-sensor finding is an automatic veto."""
         url = create_pr_for_issue(
@@ -118,8 +118,8 @@ class TestPublicationGuard:
         mock_gh.assert_not_called()
         mock_api.assert_not_called()
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_medium_entire_finding_still_publishes(self, mock_gh, mock_api):
         """Regression guard: MEDIUM alone is advisory, not a veto."""
         url = create_pr_for_issue(
@@ -136,8 +136,8 @@ class TestPublicationGuard:
         )
         assert url == "https://github.com/user/test/pull/0"
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_accepted_true_still_publishes(self, mock_gh, mock_api):
         """Regression guard: an accepted review must still reach publication."""
         url = create_pr_for_issue(
@@ -153,8 +153,8 @@ class TestPublicationGuard:
         )
         assert url == "https://github.com/user/test/pull/0"
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_citation_form_is_reported(self, mock_gh, mock_api, capsys):
         """The entire veto rewrites findings with ``citation``, not file/line."""
         url = create_pr_for_issue(

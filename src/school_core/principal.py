@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from director import evaluate_and_update
-from principal_doubt import run_doubt_cycle
+from school_core.director import evaluate_and_update
+from school_core.tools.principal_doubt import run_doubt_cycle
 from scripts.ce_router import classify_task, route_decision
 
 from school_core.soul import load_soul
@@ -121,7 +121,7 @@ def _parse_issue_ref(ref: str) -> tuple[str, str, int]:
     ref = ref.strip()
     m = re.search(r"github\.com/([^/]+)/([^/]+)/issues/(\d+)", ref)
     if not m:
-        m = re.search(r"([^/\\s]+)/([^/#\\s]+)#(\\d+)", ref)
+        m = re.search(r"([^/\s]+)/([^/#\s]+)#(\d+)", ref)
     if not m:
         raise ValueError(
             f"Could not parse issue ref {ref!r}. Expected 'owner/repo#123' "
@@ -165,7 +165,7 @@ def _principal_dispatch(
     from pathlib import Path
 
     from bookbag import BookbagSignal
-    from leaf import run_leaf
+    from school_core.core.leaf import run_leaf
 
     from school_core.conductor.dispatch import _persist_issue_route
 

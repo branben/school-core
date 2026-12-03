@@ -13,11 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from activity_log import get_log
-from executor import call_model
-from scoring import ScoreStore, GATES
-from teacher_feedback import build_teacher_evidence, persist_teacher_evidence, routing_signal
-from adversarial_reviewer import extract_balanced_json
+from school_core.sensors.activity_log import get_log
+from school_core.core.scoring import ScoreStore, GATES
+
+# Issue classes that gate acceptance (see src/core/director.py veto logic)
+BLOCKING_CLASSES = {"runtime_failure", "not_executable", "timeout", "verify_failed", "verify_gate_error"}
+from school_core.tools.teacher_feedback import build_teacher_evidence, persist_teacher_evidence, routing_signal
+from school_core.review.adversarial_reviewer import extract_balanced_json
 from school_core.paths import ESCALATION_PATH
 
 import json
@@ -30,7 +32,7 @@ _escalation_log = None  # Lazy-loaded below
 def _get_escalation_log():
     global _escalation_log
     if _escalation_log is None:
-        from escalation_log import EscalationLog
+        from school_core.sensors.escalation_log import EscalationLog
         _escalation_log = EscalationLog()
     return _escalation_log
 
@@ -44,7 +46,7 @@ def evaluate_and_update(
     store: Optional[ScoreStore] = None,
 ) -> dict:
     """Compatibility façade for the extracted score finalizer."""
-    from score_finalizer import finalize_score
+    from school_core.sensors.score_finalizer import finalize_score
     return finalize_score(
         result,
         task_score,
@@ -64,7 +66,7 @@ def _resolve_capability_metadata(
 ) -> Optional[dict]:
     """Resolve the persona/profile/skill/tool contract for observability."""
     try:
-        from capabilities import resolve_capability
+        from school_core.core.capabilities import resolve_capability
 
         bounded_score = max(0.0, min(100.0, float(score)))
         metadata = resolve_capability(
@@ -172,7 +174,7 @@ def _get_threshold(domain: str, difficulty: str) -> float:
 def _check_readiness(agent: str, domain: str, difficulty: str, prompt: str) -> float:
     # Late import so tests patching ``director.call_model`` still apply
     # (the function's globals live in this module, not director).
-    from director import call_model
+    from school_core.director import call_model
 
     readiness_prompt = (
         "On a scale of 1-10, how confident are you that you can solve this issue? "

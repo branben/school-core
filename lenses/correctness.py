@@ -1,6 +1,6 @@
 """Correctness adversarial lens — finds logic errors and wrong solutions."""
 
-from src.review.adversarial_reviewer import LensType
+from school_core.review.adversarial_reviewer import LensType
 
 LENS_TYPE = LensType.CORRECTNESS
 

@@ -22,8 +22,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import src.crew.crew_dispatch as crew_dispatch
-import src.crew.crew_ledger_reconcile as crew_ledger_reconcile
+import school_core.crew.crew_dispatch as crew_dispatch
+import school_core.crew.crew_ledger_reconcile as crew_ledger_reconcile
 
 
 def _git(repo: Path, *args: str) -> str:

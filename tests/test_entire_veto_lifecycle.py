@@ -112,8 +112,8 @@ class TestEntireCriticalVetoLifecycle:
     """A CRITICAL pre-merge sensor finding must skip grading, scoring, publication."""
 
     @patch("issue_bridge.fetch_issues")
-    @patch("src.core.director.run_task")
-    @patch("src.crew.executor.call_model")
+    @patch("school_core.director.run_task")
+    @patch("school_core.crew.executor.call_model")
     @patch("issue_bridge.call_model")
     def test_entire_critical_skips_pr_creation(
         self, mock_ib_call, mock_exec_call, mock_task, mock_fetch,
@@ -145,8 +145,8 @@ class TestEntireCriticalVetoLifecycle:
         assert "src/app/main.py:42" in results[0]["error"]
 
     @patch("issue_bridge.fetch_issues")
-    @patch("src.core.director.run_task")
-    @patch("src.crew.executor.call_model")
+    @patch("school_core.director.run_task")
+    @patch("school_core.crew.executor.call_model")
     @patch("issue_bridge.call_model")
     def test_entire_critical_records_zero_score(
         self, mock_ib_call, mock_exec_call, mock_task, mock_fetch,
@@ -166,7 +166,7 @@ class TestEntireCriticalVetoLifecycle:
         def track_eval(task_result, score, store=None):
             eval_calls.append(score)
             return {"old_score": 0, "new_score": score, "gate_crossed": False}
-        monkeypatch.setattr("src.core.director.evaluate_and_update", track_eval)
+        monkeypatch.setattr("school_core.director.evaluate_and_update", track_eval)
 
         bridge_issues("user/test", store=store)
 
@@ -175,8 +175,8 @@ class TestEntireCriticalVetoLifecycle:
         )
 
     @patch("issue_bridge.fetch_issues")
-    @patch("src.core.director.run_task")
-    @patch("src.crew.executor.call_model")
+    @patch("school_core.director.run_task")
+    @patch("school_core.crew.executor.call_model")
     @patch("issue_bridge.call_model")
     def test_entire_high_blocks_publication(
         self, mock_ib_call, mock_exec_call, mock_task, mock_fetch,

@@ -10,14 +10,14 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-import src.core.scoring as scoring
-from src.core.scoring import (
+import school_core.core.scoring as scoring
+from school_core.core.scoring import (
     GroundedScoreCalculator,
     GroundedScore,
     ScoreStore,
 )
-from src.sensors.execution_scorer import ExecutionScorer
-from src.sensors.heuristic_scorer import HeuristicScorer
+from school_core.sensors.execution_scorer import ExecutionScorer
+from school_core.sensors.heuristic_scorer import HeuristicScorer
 
 
 # ── GroundedScore Dataclass ──────────────────────────────────────────────────

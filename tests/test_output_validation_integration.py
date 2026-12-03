@@ -7,8 +7,8 @@ with output_format_valid=False.
 
 import pytest
 from unittest.mock import patch, MagicMock
-from director import run_task, _validate_role_output
-from scoring import ScoreStore
+from school_core.director import run_task, _validate_role_output
+from school_core.core.scoring import ScoreStore
 
 
 class TestOutputValidationHookIntegration:
@@ -25,9 +25,9 @@ class TestOutputValidationHookIntegration:
 
     def test_coder_bad_output_short_circuits_before_review(self):
         """Coder returns 'cat README.md' → hook fires → no review called."""
-        with patch('director.call_model') as mock_model, \
-             patch('director._run_two_judge_review') as mock_review, \
-             patch('director.write_bookbag') as mock_bookbag:
+        with patch('school_core.director.call_model') as mock_model, \
+             patch('school_core.director._run_two_judge_review') as mock_review, \
+             patch('school_core.director.write_bookbag') as mock_bookbag:
 
             mock_model.return_value = "cat README.md"
 
@@ -49,9 +49,9 @@ class TestOutputValidationHookIntegration:
 
     def test_coder_valid_output_proceeds_to_review(self):
         """Coder returns valid fenced code → review IS called."""
-        with patch('director.call_model') as mock_model, \
-             patch('director._run_two_judge_review') as mock_review, \
-             patch('director.write_bookbag'):
+        with patch('school_core.director.call_model') as mock_model, \
+             patch('school_core.director._run_two_judge_review') as mock_review, \
+             patch('school_core.director.write_bookbag'):
 
             mock_model.return_value = "```python\n# hello.txt\nHello\n```"
             mock_review.return_value = {
@@ -78,8 +78,8 @@ class TestOutputValidationHookIntegration:
 
     def test_searcher_bad_output_short_circuits(self):
         """Searcher returns prose → hook fires → no review."""
-        with patch('director.call_model') as mock_model, \
-             patch('director._run_two_judge_review') as mock_review:
+        with patch('school_core.director.call_model') as mock_model, \
+             patch('school_core.director._run_two_judge_review') as mock_review:
 
             mock_model.return_value = "I think you should search for TODO comments"
 
@@ -97,8 +97,8 @@ class TestOutputValidationHookIntegration:
 
     def test_reviewer_bad_output_short_circuits(self):
         """Reviewer returns empty → hook fires → no review."""
-        with patch('director.call_model') as mock_model, \
-             patch('director._run_two_judge_review') as mock_review:
+        with patch('school_core.director.call_model') as mock_model, \
+             patch('school_core.director._run_two_judge_review') as mock_review:
 
             mock_model.return_value = ""
 

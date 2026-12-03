@@ -19,11 +19,11 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from src.bridge.candidate_manifest import CandidateStore  # noqa: F401  (import surface parity)
+from school_core.bridge.candidate_manifest import CandidateStore  # noqa: F401  (import surface parity)
 
 import pytest
 
-from src.crew.student_vm_runner import (
+from school_core.crew.student_vm_runner import (
     SmolVmRunner,
     StudentTaskRequest,
     StudentVMBlocked,

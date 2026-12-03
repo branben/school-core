@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from src.core.compound_learning import CompoundLearningStore
+from school_core.core.compound_learning import CompoundLearningStore
 
 
 def _evidence():

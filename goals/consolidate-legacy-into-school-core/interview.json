@@ -1,0 +1,87 @@
+{
+  "stage": "interview",
+  "title": "Consolidate legacy src/ modules into school_core",
+  "goalSlug": "consolidate-legacy-into-school-core",
+  "questions": [
+    {
+      "id": "shims",
+      "prompt": "Backward-compat re-export shims (director/__init__.py legacy block, and any stub modules): keep for one release cycle or remove fully?",
+      "description": "Removing fully gives a clean single package root but breaks external callers importing old paths. Keeping shims reduces risk but leaves debt.",
+      "answerMode": "single",
+      "recommendedAnswer": "Remove fully in Phase 8.",
+      "recommendedOptionIds": ["remove"],
+      "options": [
+        { "id": "remove", "label": "Remove fully" },
+        { "id": "keep", "label": "Keep shims for one release" }
+      ],
+      "required": true
+    },
+    {
+      "id": "math-home",
+      "prompt": "Where should src/math/factorial.py land?",
+      "description": "src/math shadows stdlib math. Moving preserves the name but risks confusion; a util location avoids shadowing.",
+      "answerMode": "single",
+      "recommendedAnswer": "school_core.math (keep name, matches legacy).",
+      "recommendedOptionIds": ["school_core_math"],
+      "options": [
+        { "id": "school_core_math", "label": "school_core.math" },
+        { "id": "utils", "label": "school_core.utils (rename)" }
+      ],
+      "required": true
+    },
+    {
+      "id": "nonpy-sweep",
+      "prompt": "Sweep references in YAML/config/scripts/docs too, or Python-only?",
+      "description": "Phase 9 grep defaults to .py. Extending to yaml/toml/md/sh catches config/script entrypoints but adds noise.",
+      "answerMode": "single",
+      "recommendedAnswer": "Python + config/scripts that contain import paths; skip prose docs.",
+      "recommendedOptionIds": ["py_plus_config"],
+      "options": [
+        { "id": "py_only", "label": "Python only" },
+        { "id": "py_plus_config", "label": "Python + config/scripts" },
+        { "id": "all", "label": "Everything including docs" }
+      ],
+      "required": true
+    },
+    {
+      "id": "move-app-dirs",
+      "prompt": "Should adapters/, staff/, lenses/, scripts/, curricula/, benchmark/, training/ themselves move into school_core, or stay put (only their imports updated)?",
+      "description": "These are application/entrypoint code, not library modules. Moving them changes the repo's top-level shape.",
+      "answerMode": "multi",
+      "recommendedAnswer": "Stay put; only update imports.",
+      "recommendedOptionIds": [],
+      "options": [
+        { "id": "adapters", "label": "adapters/" },
+        { "id": "staff", "label": "staff/" },
+        { "id": "lenses", "label": "lenses/" },
+        { "id": "scripts", "label": "scripts/" },
+        { "id": "curricula", "label": "curricula/" },
+        { "id": "benchmark", "label": "benchmark/" },
+        { "id": "training", "label": "training/" },
+        { "id": "none", "label": "None — stay put" }
+      ],
+      "required": true
+    },
+    {
+      "id": "verify-cadence",
+      "prompt": "Run the full test suite after each phase, or only at the end?",
+      "description": "Per-phase runs catch regressions early but cost time; end-only is faster but riskier.",
+      "answerMode": "single",
+      "recommendedAnswer": "After each phase (safer).",
+      "recommendedOptionIds": ["per_phase"],
+      "options": [
+        { "id": "per_phase", "label": "After each phase" },
+        { "id": "end_only", "label": "Only at the end" }
+      ],
+      "required": true
+    },
+    {
+      "id": "done-condition",
+      "prompt": "Done condition for this goal?",
+      "description": "What must be true to call it complete.",
+      "answerMode": "text",
+      "recommendedAnswer": "All legacy dirs (core, crew, tools, sensors, review, bridge, math) and the two root files are deleted; every import resolves to school_core.*; full pytest suite green; ruff clean; one squashed commit.",
+      "required": true
+    }
+  ]
+}

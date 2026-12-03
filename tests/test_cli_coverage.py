@@ -1,7 +1,7 @@
 """In-process coverage tests for src/tools/cli.py."""
 
-from src.core.scoring import ScoreStore
-from src.tools import cli
+from school_core.core.scoring import ScoreStore
+from school_core.tools import cli
 
 
 def _store(tmp_path):

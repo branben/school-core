@@ -5,7 +5,7 @@ Proves the artifact carries its own data — the exact claim the docstring makes
 
 from pathlib import Path
 
-from src.tools.generate_activity_dashboard import generate_html
+from school_core.tools.generate_activity_dashboard import generate_html
 
 
 def test_generated_html_embeds_payload():

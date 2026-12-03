@@ -26,7 +26,7 @@ import pytest
 
 import issue_bridge
 from issue_bridge import _generate_inner_loop_artifacts, _inner_loop_artifact_map
-from src.bridge.pr_creator import create_pr_for_issue
+from school_core.bridge.pr_creator import create_pr_for_issue
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,8 +134,8 @@ class TestPrDiffIncludesArtifacts:
         ]
         mock_api.side_effect = calls
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_tree_post_carries_generated_docs_artifacts(self, mock_gh, mock_api, tmp_path, inner_loop_repo):
         repo = inner_loop_repo
         # Create real generated artifacts.
@@ -179,8 +179,8 @@ class TestPrDiffIncludesArtifacts:
         assert entries["docs/source.json"] == "srcblob1"
         assert entries["docs/pr-writeup.html"] == "wuphtml3"
 
-    @patch("src.bridge.pr_creator._gh_api")
-    @patch("src.bridge.pr_creator._gh")
+    @patch("school_core.bridge.pr_creator._gh_api")
+    @patch("school_core.bridge.pr_creator._gh")
     def test_missing_local_artifact_is_skipped(self, mock_gh, mock_api, tmp_path):
         """A map entry whose local file vanished must not break the PR."""
         missing = tmp_path / "missing" / "source.json"

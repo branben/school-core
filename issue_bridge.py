@@ -22,6 +22,8 @@ import json
 import os
 import subprocess
 from pathlib import Path
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from dotenv import load_dotenv
 
 # Load .env file from project root
@@ -51,20 +53,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
 if TYPE_CHECKING:
-    from src.bridge.candidate_pr_gate import TeacherApproval, VerificationEvidence
+    from school_core.bridge.candidate_pr_gate import TeacherApproval, VerificationEvidence
 
-from src.tools.github_fetcher import fetch_issues, load_config, _gh_command
-from src.crew.executor import call_model, get_role_for_domain
-from src.core.capabilities import CapabilityBundle, resolve_capability
-from src.core.resilience import sanitize_input_text
-from src.core.scoring import ScoreStore
-from src.tools.school_mail import notify_issue_alert
-from src.tools.pipeline_metrics import PipelineMetrics
+from school_core.tools.github_fetcher import fetch_issues, load_config, _gh_command
+from school_core.crew.executor import call_model, get_role_for_domain
+from school_core.core.capabilities import CapabilityBundle, resolve_capability
+from school_core.core.resilience import sanitize_input_text
+from school_core.core.scoring import ScoreStore
+from school_core.tools.school_mail import notify_issue_alert
+from school_core.tools.pipeline_metrics import PipelineMetrics
 from review_packet import ReviewPacket
-from src.core.compound_learning import CompoundLearningStore
-from src.core.shadow_routing import load_shadow_history
+from school_core.core.compound_learning import CompoundLearningStore
+from school_core.core.shadow_routing import load_shadow_history
 from scripts.ce_router import route_id_for
-from src.bridge.bridge_seams import (
+from school_core.bridge.bridge_seams import (
     build_evidence_join as _build_evidence_join,
     build_shadow_routing_packet as _build_shadow_routing_packet,
     observability_fields as _observability_fields,
@@ -74,7 +76,7 @@ from src.bridge.bridge_seams import (
 # U8: crew dispatch (FirstMate -> Orca). Imported at module level so tests can
 # monkeypatch the symbols; the crew module itself stays dependency-free of the
 # bridge.
-from src.crew.crew_dispatch import (
+from school_core.crew.crew_dispatch import (
     CrewResult,
     CREW_RUNS_FILE as CREW_RUNS_FILE,
     DEFAULT_TIMEOUT as CREW_DEFAULT_TIMEOUT,
@@ -82,28 +84,28 @@ from src.crew.crew_dispatch import (
     sweep_stale_runs as sweep_stale_runs,
 )
 from bookbag import REPO_GLOBAL, locked_update_bookbag
-from src.bridge.pr_creator import create_pr_for_issue
-from src.bridge.candidate_manifest import (
+from school_core.bridge.pr_creator import create_pr_for_issue
+from school_core.bridge.candidate_manifest import (
     CandidateManifest,
     CandidateManifestError,
     CandidateStore,
     create_candidate,
 )
-from src.bridge.candidate_pr import CandidatePublicationError
-from src.bridge.pr_provider import (
+from school_core.bridge.candidate_pr import CandidatePublicationError
+from school_core.bridge.pr_provider import (
     GitHubCliPublisher,
     PrStateStore,
     publish_candidate_pr_idempotent,
 )
-from src.bridge.candidate_pr_gate import (
+from school_core.bridge.candidate_pr_gate import (
     gate_candidate_publication,
 )
-from src.bridge.candidate_binding import (
+from school_core.bridge.candidate_binding import (
     CandidateBinding,
     teacher_approval_from_binding,
     trusted_verification_from_binding,
 )
-from src.core.failure_taxonomy import normalize_outcome  # noqa: F401  (re-exported; seam for ledger classification)
+from school_core.core.failure_taxonomy import normalize_outcome  # noqa: F401  (re-exported; seam for ledger classification)
 
 PROCESSED_FILE = Path(__file__).parent / "data" / "processed_issues.json"
 
@@ -1044,7 +1046,7 @@ def verify_task_output(
         candidates = [re.sub(r'^(?:json|JSON)\s*', '', c) for c in candidates]
 
         # --- Step 3: balanced extraction from first parseable candidate ---
-        from src.review.adversarial_reviewer import extract_balanced_json
+        from school_core.review.adversarial_reviewer import extract_balanced_json
 
         result = None
         for candidate_str in candidates:
@@ -1106,7 +1108,7 @@ def _run_verify_gate(
     if not repo_path or not repo_path.exists():
         return None
     try:
-        from src.review.verify_gate import run_verify_gate, freeze_verification_contract
+        from school_core.review.verify_gate import run_verify_gate, freeze_verification_contract
         project_verify = Path(repo_path) / "project_verify.yaml"
         # Pin the flake to the school-core checkout (this module's directory),
         # NEVER Path.cwd() — the runner invokes the bridge from the checkout
@@ -1213,7 +1215,7 @@ def _run_entire_sensor(repo_path: Optional[Path]) -> Optional[dict]:
     if not repo_path or not repo_path.exists():
         return None
     try:
-        from src.entire_review import _get_entire_path, run_entire_review
+        from school_core.entire_review import _get_entire_path, run_entire_review
         if not _get_entire_path():
             sys.stderr.write(
                 "[issue_bridge] entire CLI not found — pre-merge sensor will be skipped. "
@@ -1239,8 +1241,8 @@ def _run_adversarial_review(
     Lazy-imports adversarial_reviewer and executor to avoid circular deps.
     """
     try:
-        from src.review.adversarial_reviewer import AdversarialReviewer, LensType
-        from src.crew.executor import call_model
+        from school_core.review.adversarial_reviewer import AdversarialReviewer, LensType
+        from school_core.crew.executor import call_model
 
         # Use cloud model for adversarial review (fast, reliable); avoid local foundry models
         # which can hang with 300s timeouts on M1.
@@ -1724,7 +1726,7 @@ def _build_trusted_verification_evidence(
     if verify_result is None:
         return None
     try:
-        from src.crew.verifier_vm import VerifierEvidence
+        from school_core.crew.verifier_vm import VerifierEvidence
     except ImportError:
         return None
     if not isinstance(verify_result, VerifierEvidence):
@@ -1753,7 +1755,7 @@ def _trusted_approval_journal() -> Any | None:
     cannot be opened, this returns None, which the ingress treats as "no
     approval exists" and the gate refuses with `teacher_approval_required`.
     """
-    from src.sensors.state_journal import StateJournal
+    from school_core.sensors.state_journal import StateJournal
 
     raw = os.environ.get("APPROVAL_JOURNAL_FILE", "").strip()
     if not raw:
@@ -1803,7 +1805,7 @@ def _build_trusted_approval_evidence(
     including an unreadable journal — yields None so the gate fails closed
     with `teacher_approval_required`.
     """
-    from src.tools.teacher_approval_ingress import trusted_approval_from_journal
+    from school_core.tools.teacher_approval_ingress import trusted_approval_from_journal
 
     return trusted_approval_from_journal(
         journal=journal,
@@ -1833,7 +1835,7 @@ def _resume_candidate_binding(
     """
     if manifest is None:
         return None
-    from src.bridge.candidate_binding import CandidateBindingStore
+    from school_core.bridge.candidate_binding import CandidateBindingStore
 
     path = CANDIDATE_BINDING_FILE if store_path is None else store_path
     try:
@@ -1871,7 +1873,7 @@ def _persist_candidate_binding(
     """
     if manifest is None:
         return None
-    from src.bridge.candidate_binding import CandidateBindingStore, bind_trusted_evidence
+    from school_core.bridge.candidate_binding import CandidateBindingStore, bind_trusted_evidence
 
     if verification is None:
         # No verification posture to bind: the gate refuses this candidate
@@ -2090,7 +2092,7 @@ def bridge_issues(
     the environment. When ON the student runs with skip_review=True and the
     bridge merges teacher verdicts from the concurrent teacher loop (Gap-G4).
     """
-    from src.core.director import run_task, evaluate_and_update
+    from school_core.director import run_task, evaluate_and_update
 
     if store is None:
         store = ScoreStore()
@@ -2119,7 +2121,7 @@ def bridge_issues(
     hosted_student_enabled = _hosted_student_enabled_from_env()
     hosted_student_runner = None
     if hosted_student_enabled:
-        from src.crew.smol_cloud_runner import SmolCloudRunner
+        from school_core.crew.smol_cloud_runner import SmolCloudRunner
         hosted_student_runner = SmolCloudRunner(  # noqa: F841 - construction validates runner config eagerly
             image_reference=os.environ.get("SCHOOL_CORE_SMOL_CLOUD_IMAGE", ""),
             source_type=os.environ.get(
@@ -2129,7 +2131,7 @@ def bridge_issues(
     if not repo:
         # school-loop passes --repo "$SCHOOL_REPO" (usually empty) → resolve the
         # repo from the current checkout's origin remote, same as bridge_poll.
-        from src.tools.repo_default import default_repo
+        from school_core.tools.repo_default import default_repo
         repo = default_repo()
     issues = fetch_issues(repo, labels)
     max_issues_per_cycle = int(
@@ -2177,14 +2179,14 @@ def bridge_issues(
         return results
 
     # Clone repo and build codebase context for enrichment
-    from src.core.repo_reader import clone_repo, build_codebase_context, cleanup_stale_caches
+    from school_core.core.repo_reader import clone_repo, build_codebase_context, cleanup_stale_caches
     cleanup_stale_caches()
     repo_path = clone_repo(repo)
     # Freeze the verification contract BEFORE any dispatch. The contract
     # must be frozen from the clean base before run_task (dispatch) runs,
     # so a candidate cannot modify project_verify.yaml after the snapshot.
     # Crew path already freezes before _spawn; this covers the direct path.
-    from src.review.verify_gate import freeze_verification_contract
+    from school_core.review.verify_gate import freeze_verification_contract
     trusted_contract = (
         freeze_verification_contract(repo_path)
         if repo_path and repo_path.exists()
@@ -2327,7 +2329,7 @@ def bridge_issues(
             # live_active reflects in-flight crews so the office's lock-safe
             # admission (decide_admission) stays honest under concurrency.
             live_active = _crew_active_count(CREW_RUNS_FILE)
-            from src.tools.school_scheduler import get_dispatch_office
+            from school_core.tools.school_scheduler import get_dispatch_office
             _outcome = get_dispatch_office().dispatch(
                 issue_number=num,
                 task_text=enriched_prompt,
@@ -2427,64 +2429,169 @@ def bridge_issues(
         # Blocked crew: the student must NOT be re-run. Record status=failed
         # and continue to the next issue. The retry-once path handles "timeout"
         # (schedule retry); "blocked" means the crew was stuck, so mark failed.
-        with metrics.stage("student_generation"):
-            if crew_result is not None and crew_result.status == "done":
-                # The crew's report.md IS the student deliverable: substitution
-                # through run_task keeps review/scoring/bookbag on one path.
-                crew_used = True
-                task_result = run_task(
-                    prompt=enriched_prompt,
-                    domain=issue["domain"],
-                    difficulty=issue["difficulty"],
-                    force_agent=dispatch_force_agent,
-                    store=store,
-                    session_id=cycle_session_id,
-                    repo=repo,
-                    repo_path=repo_path,
-                    provided_student_output=deliverable,
-                    preverified_verification=crew_premerge_verification,
-                    pipeline_metrics=metrics,
-                    trusted_contract=trusted_contract,
-                    skip_review=async_teachers,
-                )
-            elif crew_result is not None and crew_result.status == "resolved":
-                # The crew determined the work was already satisfied. This is
-                # a terminal success state — mark processed, close the issue,
-                # and do NOT re-dispatch.
-                crew_used = True
-                task_result = {
-                    "status": "resolved",
-                    "response": crew_result.report_path.read_text() if crew_result.report_path else "Work already present.",
-                    "review": {"verdict": "PASS", "score": 100.0, "findings": []},
-                }
-                sys.stderr.write(f"[issue_bridge] #{num}: crew reported already satisfied — closing\n")
-            elif crew_result is not None and crew_result.status == "blocked":
-                # Blocked crew: the student must NOT be re-run. Record status=failed
-                # and continue to the next issue. The retry-once path handles "timeout"
-                # (schedule retry); "blocked" means the crew was stuck, so mark failed.
-                task_result = {
-                    "status": "failed",
-                    "error": f"crew {crew_result.status}: {crew_fallback_reason or crew_result.status}",
-                    "response": "Work not run — crew was blocked",
-                }
-                sys.stderr.write(
-                    f"[issue_bridge] #{num}: crew {crew_result.status} ({crew_fallback_reason or crew_result.status}) — mark failed, no retry\n"
-                )
+        try:
+            with metrics.stage("student_generation"):
+                if crew_result is not None and crew_result.status == "done":
+                    # The crew's report.md IS the student deliverable: substitution
+                    # through run_task keeps review/scoring/bookbag on one path.
+                    crew_used = True
+                    task_result = run_task(
+                        prompt=enriched_prompt,
+                        domain=issue["domain"],
+                        difficulty=issue["difficulty"],
+                        force_agent=dispatch_force_agent,
+                        store=store,
+                        session_id=cycle_session_id,
+                        repo=repo,
+                        repo_path=repo_path,
+                        provided_student_output=deliverable,
+                        preverified_verification=crew_premerge_verification,
+                        pipeline_metrics=metrics,
+                        trusted_contract=trusted_contract,
+                        skip_review=async_teachers,
+                    )
+                elif crew_result is not None and crew_result.status == "resolved":
+                    # The crew determined the work was already satisfied. This is
+                    # a terminal success state — mark processed, close the issue,
+                    # and do NOT re-dispatch.
+                    crew_used = True
+                    task_result = {
+                        "status": "resolved",
+                        "response": crew_result.report_path.read_text() if crew_result.report_path else "Work already present.",
+                        "review": {"verdict": "PASS", "score": 100.0, "findings": []},
+                    }
+                    sys.stderr.write(f"[issue_bridge] #{num}: crew reported already satisfied — closing\n")
+                elif crew_result is not None and crew_result.status == "blocked":
+                    # Blocked crew: the student must NOT be re-run. Record status=failed
+                    # and continue to the next issue. The retry-once path handles "timeout"
+                    # (schedule retry); "blocked" means the crew was stuck, so mark failed.
+                    task_result = {
+                        "status": "failed",
+                        "error": f"crew {crew_result.status}: {crew_fallback_reason or crew_result.status}",
+                        "response": "Work not run — crew was blocked",
+                    }
+                    sys.stderr.write(
+                        f"[issue_bridge] #{num}: crew {crew_result.status} ({crew_fallback_reason or crew_result.status}) — mark failed, no retry\n"
+                    )
+                    continue
+                elif crew_result is not None and crew_result.status == "timeout":
+                    crew_fallback_reason = crew_result.fallback_reason or "timeout"
+                    sys.stderr.write(
+                        f"[issue_bridge] #{num}: crew timeout ({crew_fallback_reason}) — schedule bounded retry\n"
+                    )
+                    raise RuntimeError(f"crew timeout: {crew_fallback_reason}")
+                else:
+                    task_result = run_task(
+                        prompt=enriched_prompt,
+                        domain=issue["domain"],
+                        difficulty=issue["difficulty"],
+                        force_agent=dispatch_force_agent,
+                        store=store,
+                        session_id=cycle_session_id,
+                        repo=repo,
+                        repo_path=repo_path,
+                        pipeline_metrics=metrics,
+                        trusted_contract=trusted_contract,
+                        skip_review=async_teachers,
+                    )
+
+        except Exception as e:
+            sys.stderr.write(f"[issue_bridge] Task failed for #{num}: {e}\n")
+            err = str(e)
+            attempts = retries.get(num, 0) + 1
+            if attempts < RETRY_LIMIT:
+                retries[num] = attempts
+                _save_retries(retries)
+                results.append({
+                    "issue_number": num,
+                    "title": issue["title"],
+                    "domain": issue["domain"],
+                    "difficulty": issue["difficulty"],
+                    "status": "retry",
+                    "retry_attempt": attempts,
+                    "error": err,
+                    "crew_id": crew_result.crew_id if crew_result else None,
+                    "crew_used": crew_used,
+                    "crew_fallback_reason": crew_fallback_reason,
+                    "teardown_ok": crew_result.teardown_ok if crew_result else None,
+                    **_outcome_fields(
+                        status="retry",
+                        error=err,
+                        fallback_reason=crew_fallback_reason,
+                        retry_attempt=attempts,
+                    ),
+                })
+                try:
+                    run_batch.append(
+                        {
+                            "issue": num,
+                            "status": "retry",
+                            "agent": None,
+                            "score": None,
+                            "trajectory": None,
+                            **_outcome_fields(
+                                status="retry",
+                                error=err,
+                                fallback_reason=crew_fallback_reason,
+                                retry_attempt=attempts,
+                            ),
+                        },
+                    )
+                except Exception as e_rec:
+                    sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
+                try:
+                    notify_issue_alert(num, issue["title"], "retry", error=err,
+                                       repo=repo, attempt=attempts,
+                                       retry_limit=RETRY_LIMIT)
+                except Exception as e_notify:
+                    sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
                 continue
-            else:
-                task_result = run_task(
-                    prompt=enriched_prompt,
-                    domain=issue["domain"],
-                    difficulty=issue["difficulty"],
-                    force_agent=dispatch_force_agent,
-                    store=store,
-                    session_id=cycle_session_id,
-                    repo=repo,
-                    repo_path=repo_path,
-                    pipeline_metrics=metrics,
-                    trusted_contract=trusted_contract,
-                    skip_review=async_teachers,
+            retries.pop(num, None)
+            results.append({
+                "issue_number": num,
+                "title": issue["title"],
+                "domain": issue["domain"],
+                "difficulty": issue["difficulty"],
+                "status": "error",
+                "error": err,
+                "crew_id": crew_result.crew_id if crew_result else None,
+                "crew_used": crew_used,
+                "crew_fallback_reason": crew_fallback_reason,
+                "teardown_ok": crew_result.teardown_ok if crew_result else None,
+                **_outcome_fields(
+                    status="error",
+                    error=err,
+                    fallback_reason=crew_fallback_reason,
+                    retry_attempt=attempts,
+                ),
+            })
+            try:
+                run_batch.append(
+                    {
+                        "issue": num,
+                        "status": "error",
+                        "agent": None,
+                        "score": None,
+                        "trajectory": None,
+                        **_outcome_fields(
+                            status="error",
+                            error=err,
+                            fallback_reason=crew_fallback_reason,
+                            retry_attempt=attempts,
+                        ),
+                    },
                 )
+            except Exception as e_rec:
+                sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
+            _mark_github_issue(repo, num, "error")
+            try:
+                notify_issue_alert(num, issue["title"], "school-failed", error=err,
+                                   repo=repo, attempt=attempts,
+                                   retry_limit=RETRY_LIMIT)
+            except Exception as e_notify:
+                sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
+            processed[num] = OUTCOME_INFRA
+            continue
 
         if task_result["status"] == "success":
             canonical_packet = ReviewPacket.from_dict(task_result.get("review_packet"))
@@ -3094,7 +3201,7 @@ def bridge_issues(
             # the packet but leave the stale pre-verification score in the queue.
             # The enqueue is non-fatal — a queue failure must never break dispatch.
             try:
-                from src.tools.school_grader import GradingQueue, GradingJob
+                from school_core.tools.school_grader import GradingQueue, GradingJob
                 _gq = GradingQueue()
                 _gq.enqueue(GradingJob(
                     issue_number=num,
@@ -3251,67 +3358,399 @@ def bridge_issues(
             # The school's verdict stands regardless of GitHub API hiccups.
             pr_url = None
             pr_error = None
+            # Pre-initialize so the refusal journal below cannot reference an
+            # unbound name when manifest extraction itself is what failed.
+            bound_manifest = None
             try:
-                pr_url = create_pr_for_issue(
-                    issue=issue,
-                    task_result=task_result,
-                    repo=repo,
-                    review_evidence=review_evidence,
-                    verify_result=verify_result,
-                    entire_review=entire_review,
-                    combined_score=combined_score,
-                    # B3: surface the crew artifact so a reader can check the
-                    # branch/commit/base handshake (crew_dispatch.py:860-910)
-                    # without leaving GitHub. None on the direct path.
-                    crew_used=crew_used,
-                    artifact_path=(
-                        str(getattr(crew_result, "report_path", None))
-                        if crew_used and getattr(crew_result, "report_path", None)
-                        else None
-                    ),
-                    # B8 Phase 2 (bead school-core-3um): forward the crew's
-                    # captured diff path from CrewResult into the PR body. The
-                    # commit cannot survive worktree teardown, so the patch is
-                    # the only durable record of what the crew changed.
-                    patch_path=(
-                        str(getattr(crew_result, "patch_path", None))
-                        if crew_used and getattr(crew_result, "patch_path", None)
-                        else None
-                    ),
-                )
-                if pr_url:
-                    _gh_command([
-                        "issue", "comment", str(num), "--repo", repo,
-                        "--body", f"PR created: {pr_url}",
-                    ])
-                    sys.stderr.write(f"[issue_bridge] PR created for #{num}: {pr_url}\n")
-                    # Notify Telegram: PR opened
-                    cto = (review_evidence or {}).get("cto_verdict", "?")
-                    coo = (review_evidence or {}).get("coo_verdict", "?")
-                    score = combined_score or 0
-                    verify_str = "not run"
-                    if verify_result:
-                        v = verify_result.get("verify", verify_result)
-                        ran = v.get("ran", 0)
-                        passed = v.get("passed", False)
-                        skipped = v.get("skipped", False)
-                        verify_str = f"{'passed' if passed else 'failed'} ({ran} cmds)" if not skipped else "skipped"
-                    _notify_telegram(
-                        f"✅ PR Opened: {repo}#{num}\n"
-                        f"   Verdict: CTO {cto} | COO {coo}\n"
-                        f"   Score: {score:.0f}/100 | Verify: {verify_str}\n"
-                        f"   PR: {pr_url}"
+                bound_manifest = _candidate_manifest_from_result(task_result)
+                if bound_manifest is not None:
+                    # Candidate-bound path: gate publication against the exact
+                    # validated candidate first. A refusal is a terminal failure
+                    # for this candidate, never a silent provider write.
+                    if not _candidate_pr_enabled_from_env():
+                        raise CandidatePublicationError(
+                            "candidate-bound publication is disabled "
+                            "(set CANDIDATE_PR_ENABLED=1 to enable)"
+                        )
+                    # Resume seam: reload durable binding if present.
+                    resumed_binding = _resume_candidate_binding(bound_manifest)
+                    if resumed_binding is not None:
+                        gate_verification = trusted_verification_from_binding(resumed_binding)
+                        gate_approval = teacher_approval_from_binding(resumed_binding)
+                    else:
+                        gate_verification = _build_trusted_verification_evidence(
+                            verify_result, bound_manifest,
+                        )
+                        gate_approval = _build_trusted_approval_evidence(
+                            review_evidence, bound_manifest,
+                            journal=_trusted_approval_journal(),
+                            allowed_approvers=_trusted_approver_allowlist(),
+                        )
+                    gate = gate_candidate_publication(
+                        store=CandidateStore(CANDIDATE_STORE_FILE),
+                        manifest=bound_manifest,
+                        repo_path=repo_path,
+                        verification=gate_verification,
+                        approval=gate_approval,
+                        require_approval=True,
+                    )
+                    if not gate.allowed:
+                        raise CandidatePublicationError(gate.reason)
+                    if resumed_binding is None:
+                        _persist_candidate_binding(
+                            bound_manifest, gate_verification, gate_approval,
+                        )
+                    pr_url = _publish_bound_candidate_pr(
+                        manifest=bound_manifest,
+                        repo_path=repo_path,
+                        issue=issue,
+                        combined_score=combined_score,
                     )
                 else:
-                    pr_error = "pr_creator returned None"
-                    sys.stderr.write(
-                        f"[issue_bridge] PR creation returned None for #{num} — "
-                        f"falling back to issue close only\n"
+                    # Direct (legacy) path.
+                    pr_url = create_pr_for_issue(
+                        issue=issue,
+                        task_result=task_result,
+                        repo=repo,
+                        review_evidence=review_evidence,
+                        verify_result=verify_result,
+                        entire_review=entire_review,
+                        combined_score=combined_score,
+                        crew_used=crew_used,
+                        artifact_path=(
+                            str(getattr(crew_result, "report_path", None))
+                            if crew_used and getattr(crew_result, "report_path", None)
+                            else None
+                        ),
+                        patch_path=(
+                            str(getattr(crew_result, "patch_path", None))
+                            if crew_used and getattr(crew_result, "patch_path", None)
+                            else None
+                        ),
                     )
+            except CandidatePublicationError as e:
+                try:
+                    journal = PrStateStore(PR_STATE_FILE)
+                    journal.record_failed(
+                        candidate_id=(bound_manifest.candidate_id if bound_manifest is not None else "unknown"),
+                        issue_number=num,
+                        repository=repo,
+                        branch=(bound_manifest.branch if bound_manifest is not None else ""),
+                        head_sha=(bound_manifest.head_sha if bound_manifest is not None else ""),
+                        error=str(e),
+                    )
+                except Exception as e_journal:
+                    sys.stderr.write(
+                        f"[issue_bridge] PR refusal journal write failed for #{num}: "
+                        f"{e_journal}\n"
+                    )
+                pr_error = str(e) or type(e).__name__
+                sys.stderr.write(
+                    f"[issue_bridge] PR creation failed for #{num}: {pr_error} — "
+                    f"falling back to issue close only\n"
+                )
             except Exception as e:
                 pr_error = str(e)
                 sys.stderr.write(
                     f"[issue_bridge] PR creation failed for #{num}: {pr_error} — "
                     f"falling back to issue close only\n"
                 )
+            if not pr_url and pr_error is None:
+                pr_error = "pr_creator returned None"
+                sys.stderr.write(
+                    f"[issue_bridge] PR creation returned None for #{num}\n"
+                )
+            if results and results[-1].get("issue_number") == num:
+                results[-1]["pr_url"] = pr_url
+                results[-1]["pr_error"] = pr_error
+            if pr_url:
+                try:
+                    _gh_command([
+                        "issue", "comment", str(num), "--repo", repo,
+                        "--body", f"PR created: {pr_url}",
+                    ])
+                except Exception as e_comment:
+                    sys.stderr.write(
+                        f"[issue_bridge] Failed to comment on issue #{num}: {e_comment}\n"
+                    )
+                sys.stderr.write(f"[issue_bridge] PR created for #{num}: {pr_url}\n")
+            else:
+                attempts = retries.get(num, 0) + 1
+                retries[num] = attempts
+                _save_retries(retries)
+                if results and results[-1].get("issue_number") == num:
+                    results[-1].update({
+                        "status": "retry",
+                        "pr_url": None,
+                        "pr_error": pr_error,
+                        "error": f"PR publication failed: {pr_error}",
+                        **_outcome_fields(
+                            status="retry",
+                            task_result=task_result,
+                            error=pr_error,
+                            retry_attempt=attempts,
+                        ),
+                    })
+                try:
+                    run_batch.append(
+                        {
+                            "issue": num,
+                            "status": "retry",
+                            "agent": task_result.get("agent"),
+                            "score": combined_score,
+                            "trajectory": task_result.get("trajectory"),
+                            "title": issue["title"],
+                            "domain": issue["domain"],
+                            "difficulty": issue["difficulty"],
+                            "pr_error": pr_error,
+                            **_outcome_fields(
+                                status="retry",
+                                task_result=task_result,
+                                error=pr_error,
+                                retry_attempt=attempts,
+                            ),
+                        },
+                        metrics=metrics,
+                    )
+                except Exception as e_rec:
+                    sys.stderr.write(
+                        f"[issue_bridge] Failed to record PR failure for #{num}: "
+                        f"{e_rec}\n"
+                    )
+                try:
+                    notify_issue_alert(
+                        num, issue["title"], "retry", error=f"PR publication failed: {pr_error}",
+                        repo=repo, attempt=attempts, retry_limit=RETRY_LIMIT,
+                    )
+                except Exception as e_notify:
+                    sys.stderr.write(
+                        f"[issue_bridge] Alert failed for PR publication #{num}: {e_notify}\n"
+                    )
+                continue
 
+            try:
+                run_batch.append({
+                    "issue": num,
+                    "status": "success",
+                    "entire": None,
+                    "crew_id": crew_result.crew_id if crew_result else None,
+                    "crew_used": crew_used,
+                    "teardown_ok": crew_result.teardown_ok if crew_result else None,
+                    "crew_fallback_reason": crew_fallback_reason,
+                })
+            except Exception:
+                pass
+            try:
+                _mark_github_issue(repo, num, "success", score=combined_score)
+            except Exception:
+                pass
+            retries.pop(num, None)
+            processed[num] = OUTCOME_PASS
+            _save_processed(processed)
+
+        else:
+            err = task_result.get("error")
+            attempts = retries.get(num, 0) + 1
+            if attempts < RETRY_LIMIT:
+                outcome = _outcome_fields(
+                    status="retry",
+                    task_result=task_result,
+                    error=err,
+                    fallback_reason=crew_fallback_reason,
+                    retry_attempt=attempts,
+                )
+                # Transient failure — schedule a retry on the next cycle.
+                retries[num] = attempts
+                # Persist immediately: if this cycle dies mid-loop, the next
+                # cycle's _load_retries() must see this increment. Otherwise
+                # RETRY_LIMIT is unreachable and the issue retries forever.
+                _save_retries(retries)
+                results.append({
+                    "issue_number": num,
+                    "title": issue["title"],
+                    "domain": issue["domain"],
+                    "difficulty": issue["difficulty"],
+                    "status": "retry",
+                    "retry_attempt": attempts,
+                    "error": err,
+                    "crew_id": crew_result.crew_id if crew_result else None,
+                    "crew_used": crew_used,
+                    "crew_fallback_reason": crew_fallback_reason,
+                    "teardown_ok": crew_result.teardown_ok if crew_result else None,
+                    **outcome,
+                })
+                try:
+                    run_batch.append(
+                        {
+                            "issue": num,
+                            "status": "retry",
+                            "agent": task_result.get("agent"),
+                            "score": None,
+                            "trajectory": task_result.get("trajectory"),
+                            "capability": task_result.get("capability"),
+                            "teacher_evidence": task_result.get("teacher_evidence"),
+                            **outcome,
+                        },
+                    )
+                except Exception as e_rec:
+                    sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
+                try:
+                    notify_issue_alert(num, issue["title"], "retry", error=err,
+                                       repo=repo, attempt=attempts,
+                                       retry_limit=RETRY_LIMIT)
+                except Exception as e_notify:
+                    sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
+            else:
+                # Retry budget exhausted — final failure: school-failed + processed.
+                retries.pop(num, None)
+                outcome = _outcome_fields(
+                    status=task_result.get("status", "error"),
+                    task_result=task_result,
+                    error=err,
+                    fallback_reason=crew_fallback_reason,
+                    retry_attempt=attempts,
+                )
+                results.append({
+                    "issue_number": num,
+                    "title": issue["title"],
+                    "domain": issue["domain"],
+                    "difficulty": issue["difficulty"],
+                    "status": task_result.get("status", "error"),
+                    "error": err,
+                    "capability": task_result.get("capability"),
+                    "teacher_evidence": task_result.get("teacher_evidence"),
+                    "crew_id": crew_result.crew_id if crew_result else None,
+                    "crew_used": crew_used,
+                    "crew_fallback_reason": crew_fallback_reason,
+                    "teardown_ok": crew_result.teardown_ok if crew_result else None,
+                    **outcome,
+                })
+                try:
+                    run_batch.append(
+                        {
+                            "issue": num,
+                            "status": task_result.get("status", "error"),
+                            "agent": task_result.get("agent"),
+                            "score": None,
+                            "trajectory": task_result.get("trajectory"),
+                            "capability": task_result.get("capability"),
+                            "teacher_evidence": task_result.get("teacher_evidence"),
+                            **outcome,
+                        },
+                    )
+                    # Flush per-record to prevent data loss on mid-cycle failures
+                    run_batch.flush()
+                except Exception as e_rec:
+                    sys.stderr.write(f"[issue_bridge] Failed to record run for #{num}: {e_rec}\n")
+                _mark_github_issue(repo, num, "error")
+                try:
+                    notify_issue_alert(num, issue["title"], "school-failed", error=err,
+                                       repo=repo, attempt=attempts,
+                                       retry_limit=RETRY_LIMIT)
+                except Exception as e_notify:
+                    sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
+                retries.pop(num, None)
+                # Retry budget exhausted. Classify by whether the crew actually
+                # reached a verdict: a terminal lifecycle (done/error) is a
+                # bounded stop (BURN); anything else (timeout, spawn_failed)
+                # never produced a verdict and stays retryable as INFRA — the
+                # backlog must not be eaten by infra failures that were never
+                # evaluated (school-core-qb4).
+                status = task_result.get("status")
+                outcome_class = _classify_infra_outcome(status, error=err)
+                processed[num] = outcome_class
+                if outcome_class == OUTCOME_INFRA:
+                    sys.stderr.write(
+                        f"[issue_bridge] #{num}: retry budget exhausted but "
+                        f"status={status} — keeping eligible (INFRA)\n"
+                    )
+
+    # Flush removed: batch-flush is now per-record
+    _save_retries(retries)
+    _save_processed(processed)
+    # Optional Paperclip projection is best-effort and occurs only after the
+    # source run/processed state is durable. It cannot change GitHub outcomes,
+    # PR gating, or school-core acceptance if the Paperclip instance is down.
+    try:
+        from school_core.tools.paperclip_status import sync_paperclip_results
+        sync_paperclip_results(repo, results)
+    except Exception as mirror_error:
+        sys.stderr.write(
+            f"[issue_bridge] Paperclip status mirror unavailable; "
+            f"school-core state unchanged ({type(mirror_error).__name__})\n"
+        )
+    return results
+
+
+def bridge_poll(repo: Optional[str] = None, interval: int = 300, labels: Optional[List[str]] = None, force_agent: Optional[str] = None) -> None:
+    """Polling loop: fetch and bridge issues every `interval` seconds.
+
+    Reads repo from config/github.yaml if not provided. Falls back to
+    :func:`repo_default.default_repo` (self-configuring from the current
+    checkout's origin remote, overridable via AGENT_SCHOOL_REPO) when
+    neither arg nor config yields a value.
+    """
+    cfg = load_config()
+    repo = repo or cfg.get("repo", "")
+    if not repo:
+        from school_core.tools.repo_default import default_repo
+        repo = default_repo()
+    if not repo:
+        sys.stderr.write("[issue_bridge] No repo configured. Set repo in config/github.yaml, use __self__ in target_repos, or pass --repo\n")
+        return
+
+    labels = labels or cfg.get("labels")
+    print(f"[issue_bridge] Polling {repo} every {interval}s (labels={labels})")
+    print("[issue_bridge] Press Ctrl+C to stop")
+
+    try:
+        while True:
+            results = bridge_issues(repo, labels, force_agent=force_agent)
+            if results:
+                ok = sum(1 for r in results if r["status"] == "success")
+                retried = sum(1 for r in results if r["status"] == "retry")
+                fail = sum(1 for r in results if r["status"] not in ("success", "retry", "dry_run"))
+                print(f"[issue_bridge] Round complete: {len(results)} issues "
+                      f"({ok} ok, {retried} retried, {fail} failed)")
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("\n[issue_bridge] Stopped.")
+
+
+def _heuristic_score(task_result: dict, issue: dict) -> float:
+    """Compute a heuristic score from response metadata.
+
+    Factors: response length relative to difficulty, domain signals.
+    """
+    response = task_result.get("response", "")
+    difficulty = issue.get("difficulty", "medium")
+
+    length_score = min(100.0, len(response) / 10.0)
+
+    difficulty_weights = {"easy": 0.6, "medium": 0.8, "hard": 1.0, "diploma": 1.0}
+    weight = difficulty_weights.get(difficulty, 0.8)
+
+    return length_score * weight
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Issue→Task Bridge")
+    parser.add_argument("--repo", help="Repository to poll (owner/repo)")
+    parser.add_argument("--interval", type=int, default=300, help="Poll interval in seconds")
+    parser.add_argument("--labels", help="Comma-separated label filter")
+    parser.add_argument("--force-agent", help="Skip readiness checks; use a specific agent directly")
+    parser.add_argument("--dry-run", action="store_true", help="Show what would be bridged without executing")
+    parser.add_argument("--once", action="store_true", help="Run one poll cycle then exit")
+    args = parser.parse_args()
+
+    labels = args.labels.split(",") if args.labels else None
+    if args.once:
+        results = bridge_issues(args.repo, labels, force_agent=args.force_agent, dry_run=args.dry_run)
+        if not results:
+            print("No new issues to bridge.")
+        else:
+            for r in results:
+                print(f"  #{r['issue_number']} [{r['domain']}/{r['difficulty']}] {r['title'][:60]} → {r['status']}")
+    else:
+        bridge_poll(args.repo, args.interval, labels, force_agent=args.force_agent)

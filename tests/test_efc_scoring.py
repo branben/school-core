@@ -1,8 +1,8 @@
 """Tests for EFC Scoring (U1) — EFCScorer, cost tiers, and compliance helpers."""
 
 import pytest
-from src.core.scoring import EFCScorer, EFCScore, COST_TIERS, COST_PENALTY_BY_DIFFICULTY, SEED_AGENTS
-import src.core.leaderboard as leaderboard
+from school_core.core.scoring import EFCScorer, EFCScore, COST_TIERS, COST_PENALTY_BY_DIFFICULTY, SEED_AGENTS
+import school_core.core.leaderboard as leaderboard
 class TestComboPricing:
     def test_codestral_has_its_own_score_and_cost_entry(self):
         combo = "mistral/codestral-latest"

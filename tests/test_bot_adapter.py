@@ -19,8 +19,8 @@ import subprocess
 
 import pytest
 
-from src.tools import bot_adapter
-from src.tools import mcp_server
+from school_core.tools import bot_adapter
+from school_core.tools import mcp_server
 
 
 # ---------------------------------------------------------------------------

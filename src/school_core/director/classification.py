@@ -4,7 +4,7 @@ Provides triage logic that maps raw issue metadata (title, labels, body)
 to a category + state using the local rule-based classifier.
 """
 
-from triage_classifier import classify_issue
+from school_core.core.triage_classifier import classify_issue
 
 
 def triage_issue(title: str, labels: list, body: str = "") -> dict:

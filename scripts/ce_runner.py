@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import Dict
 
-from src.tools.cocoindex_client import cocoindex_available, retrieve_prior_solutions
+from src.school_core.tools.cocoindex_client import cocoindex_available, retrieve_prior_solutions
 
 logger = logging.getLogger(__name__)
 

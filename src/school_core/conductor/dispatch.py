@@ -21,13 +21,13 @@ from bookbag import (
     read_bookbag,
     wait_for_verdicts,
 )
-from director import evaluate_and_update
-from github_fetcher import fetch_single_issue
-from leaf import StudentLeaf
-from orca_executor import OrcaExecutionManager, OrcaUnavailableError
-from scoring import ScoreStore
+from school_core.director import evaluate_and_update
+from school_core.tools.github_fetcher import fetch_single_issue
+from school_core.core.leaf import StudentLeaf
+from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
+from school_core.core.scoring import ScoreStore
 from scripts.ce_router import classify_task, route_decision
-from src.entire_review import run_entire_review
+from school_core.entire_review import run_entire_review
 
 from school_core.conductor.review import _persist_acceptance, _validate_verdict
 from school_core.conductor.tasks import _complete_kanban_task, _default_tasks, _fetch_dispatch_tasks
@@ -40,7 +40,7 @@ _log = None  # lazy import to avoid circular deps
 def _get_log():
     global _log
     if _log is None:
-        from activity_log import ActivityLog
+        from school_core.sensors.activity_log import ActivityLog
         _log = ActivityLog()
     return _log
 
@@ -101,7 +101,7 @@ def _record_issue_dispatch_failure(
     Alerting is only enabled when GitHub issue identity is supplied; generic
     async loop callers retain their existing best-effort behavior.
     """
-    from school_mail import notify_issue_alert
+    from school_core.tools.school_mail import notify_issue_alert
 
     failed_at = datetime.now(timezone.utc).isoformat()
     fields = {
@@ -158,7 +158,7 @@ def _prepare_issue_context(target_repo: str, task: str) -> tuple[Optional[Path],
     once the correct clone exists, a reader error may degrade to an empty
     context without changing the target path.
     """
-    from repo_reader import clone_repo, build_codebase_context
+    from school_core.core.repo_reader import clone_repo, build_codebase_context
 
     try:
         target_path = clone_repo(target_repo, force_fresh=True)
@@ -203,6 +203,7 @@ def _run_issue(args, store):
 
     domain = issue["domain"]
     difficulty = issue["difficulty"]
+    args.domain = domain
     role = _resolve_agent(args)
     print(f"   Title : {issue['title']}")
     print(f"   Domain: {domain}  Difficulty: {difficulty}  Role: {role}")
@@ -465,7 +466,7 @@ def _run_issue_async(
         print(f"  CTO: {cto_v}  COO: {coo_v}  Accepted: {mark}")
         # Notify the human operator via AgentMail (best-effort; never crashes).
         try:
-            from school_mail import notify_verdict
+            from school_core.tools.school_mail import notify_verdict
             notify_verdict(
                 leaf.bead, accepted, cto_v, coo_v,
                 repo=target_repo or "__global__",
@@ -631,8 +632,8 @@ def _run_async_loop(args, store, repo: str = "__global__"):
         5. Shutdown teachers
     """
     from bookbag import read_bookbag, wait_for_verdicts
-    from leaf import StudentLeaf
-    from principal_doubt import run_doubt_cycle
+    from school_core.core.leaf import StudentLeaf
+    from school_core.tools.principal_doubt import run_doubt_cycle
     from school_core.conductor.daemon import _boot_teachers, _shutdown_teachers
     from school_core.conductor.scoring import _print_leaderboard
     from school_core.principal import DOMAIN_ROLE, load_principal_soul
@@ -789,7 +790,7 @@ def _run_async_loop(args, store, repo: str = "__global__"):
                       f"CTO={cto_v} COO={coo_v} {mark}")
                 # Notify the human operator via AgentMail (best-effort; never crashes).
                 try:
-                    from school_mail import notify_verdict
+                    from school_core.tools.school_mail import notify_verdict
                     notify_verdict(
                         bead, accepted, cto_v, coo_v,
                         repo=repo,
@@ -835,7 +836,7 @@ def _resume_loop(args, store):
         6. Cleans up orphaned study-* leaf worktrees
     """
     from bookbag import list_bookbags_full, read_bookbag
-    from orca_executor import OrcaExecutionManager, OrcaUnavailableError
+    from school_core.crew.orca_executor import OrcaExecutionManager, OrcaUnavailableError
     from school_core.conductor.daemon import _boot_teachers, _shutdown_teachers
     from school_core.conductor.scoring import _print_leaderboard, _score_reviewed_bookbags
 

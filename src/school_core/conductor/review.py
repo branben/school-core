@@ -39,8 +39,10 @@ def _persist_acceptance(bead: str, cto_v: str, coo_v: str, repo: str = "__global
     has_critical = any(
         str(f.get("severity", "")).upper() == "CRITICAL" for f in findings
     )
-    # HIGH findings veto only when ENTIRE_HIGH_STRICT=1
-    if not has_critical and os.getenv("ENTIRE_HIGH_STRICT") == "1":
+    # HIGH entire findings also veto (a reviewer-emitted HIGH is blocking;
+    # MEDIUM/LOW stay advisory). ENTIRE_HIGH_STRICT keeps the legacy opt-in
+    # for non-entire HIGH findings from the judges.
+    if not has_critical:
         has_critical = any(
             str(f.get("severity", "")).upper() == "HIGH" for f in entire_findings
         )

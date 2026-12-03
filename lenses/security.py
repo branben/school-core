@@ -1,6 +1,6 @@
 """Security adversarial lens — OWASP-informed vulnerability detection."""
 
-from src.review.adversarial_reviewer import LensType
+from school_core.review.adversarial_reviewer import LensType
 
 LENS_TYPE = LensType.SECURITY
 

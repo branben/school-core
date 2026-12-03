@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-from adversarial_reviewer import (
+from school_core.review.adversarial_reviewer import (
     AdversarialReviewer,
     LensType,
     Verdict,
@@ -23,12 +23,16 @@ from adversarial_reviewer import (
     ReviewResult,
 )
 from bookbag import update_bookbag, REPO_GLOBAL
-from executor import call_model
-from orca_executor import OrcaExecutionManager, CodeExtractor, OrcaUnavailableError
-from pipeline_metrics import PipelineMetrics
+from school_core.crew.executor import call_model
+from school_core.crew.orca_executor import OrcaExecutionManager, CodeExtractor, OrcaUnavailableError
+from school_core.tools.pipeline_metrics import PipelineMetrics
 from review_packet import ReviewPacket
-from verify_gate import run_verify_gate
-from school_core.director.scoring import _acceptance_checks_from_spec, _synthesize_judge_narratives
+from school_core.review.verify_gate import run_verify_gate
+from school_core.director.scoring import (
+    _acceptance_checks_from_spec,
+    _synthesize_judge_narratives,
+    BLOCKING_CLASSES,
+)
 from school_core.paths import REPO_ROOT
 
 
@@ -114,13 +118,18 @@ def _run_two_judge_review(
                             suggestion="Ensure the code terminates in reasonable time",
                         ))
                     elif result.exit_code != 0:
+                        import re as _re
+                        _missing_ctx = bool(_re.search(
+                            r"\b(ModuleNotFoundError|ImportError|EOFError)\b",
+                            result.stderr or "",
+                        ))
                         execution_findings.append(Finding(
                             section="execution",
-                            issue_class="runtime_failure",
-                            severity=Severity.HIGH,
+                            issue_class="runtime_missing_context" if _missing_ctx else "runtime_failure",
+                            severity=Severity.LOW if _missing_ctx else Severity.HIGH,
                             citation=f"exit_code={result.exit_code}",
                             description=(result.stderr or "Unknown execution error")[:300],
-                            suggestion="Fix the runtime errors above",
+                            suggestion="Fix the runtime errors above" if not _missing_ctx else "Provide the missing module/context",
                         ))
                     else:
                         execution_findings.append(Finding(
@@ -298,6 +307,9 @@ def _run_two_judge_review(
     has_critical = any(
         getattr(f, "severity", None) == Severity.CRITICAL for f in all_findings
     )
+    has_blocking = any(
+        getattr(f, "issue_class", None) in BLOCKING_CLASSES for f in all_findings
+    )
     parse_failed = bool(
         getattr(cto_result, "parse_failed", False)
         or getattr(coo_result, "parse_failed", False)
@@ -308,9 +320,19 @@ def _run_two_judge_review(
         and cto_result.score >= 50
         and coo_result.score >= 50
         and not has_critical
+        and not has_blocking
         and not parse_failed
     )
-    combined_score = (cto_result.score + coo_result.score) / 2.0
+    # Execution score: 100 if passed, 50 if not run, 0 if failed.
+    # Feeds execution findings into the score, not just into a veto.
+    execution_score = 50.0  # default: not run
+    for f in execution_findings:
+        if getattr(f, "issue_class", None) == "execution_passed":
+            execution_score = 100.0
+        elif getattr(f, "issue_class", None) in BLOCKING_CLASSES:
+            execution_score = 0.0
+
+    combined_score = (cto_result.score + coo_result.score + execution_score) / 3.0
 
     # ── Verification-co-evolution pass (P2.2) ──
     coevolution_report = None
@@ -398,6 +420,7 @@ def _run_two_judge_review(
         "build_findings": [f.to_dict() for f in build_findings],
         "build_verification": verification_output or None,
         "accepted": accepted,
+        "has_blocking_finding": has_blocking,
         "coevolution": coevolution_report.to_dict() if coevolution_report else None,
         "cto_narrative": cto_narrative,
         "coo_narrative": coo_narrative,
@@ -411,7 +434,7 @@ def _resolve_repo_path(
     explicit_path: Optional[Path] = None,
 ) -> Optional[Path]:
     """Resolve the checkout for a task without silently crossing repositories."""
-    from repo_reader import CACHE_DIR as _REPO_CACHE_DIR
+    from school_core.core.repo_reader import CACHE_DIR as _REPO_CACHE_DIR
 
     if explicit_path is not None:
         candidate = Path(explicit_path).expanduser().resolve()
@@ -427,7 +450,7 @@ def _resolve_repo_path(
         return cached
 
     try:
-        from repo_default import default_repo
+        from school_core.tools.repo_default import default_repo
         if repo == default_repo():
             return REPO_ROOT
     except Exception:

@@ -6,7 +6,7 @@ Run: python -m pytest tests/lenses/test_correctness.py -v
 
 import pytest
 
-from src.review.adversarial_reviewer import LensType
+from school_core.review.adversarial_reviewer import LensType
 
 
 class TestCorrectnessLensPrompt:

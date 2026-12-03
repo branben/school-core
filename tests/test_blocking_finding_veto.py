@@ -18,8 +18,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.core import director
-from src.core.director import _run_two_judge_review, Severity, BLOCKING_CLASSES
+from school_core import director
+from school_core.director import _run_two_judge_review, Severity, BLOCKING_CLASSES
 
 
 def _make_judge_result(verdict: str, score: float, findings=None):
@@ -70,16 +70,16 @@ def _no_live_model(monkeypatch):
     ``tests/test_isolated_reasoning_dispatch.py`` stubs the same seam.
     """
     monkeypatch.setattr(
-        director, "call_model", lambda *a, **k: "stubbed judge narrative"
+        __import__("school_core.director.review", fromlist=["review"]), "call_model", lambda *a, **k: "stubbed judge narrative"
     )
 
 
 class TestBlockingClassesVeto:
     """Test that BLOCKING_CLASSES veto works correctly."""
 
-    @patch("src.core.director.CodeExtractor")
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.CodeExtractor")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_runtime_failure_blocks_acceptance(self, mock_orca_cls, mock_reviewer_cls, mock_ce_cls):
         """runtime_failure (HIGH severity) must block acceptance."""
         mock_ce_cls.language_for_domain.return_value = "python"
@@ -104,9 +104,9 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is False
         assert result["has_blocking_finding"] is True
 
-    @patch("src.core.director.CodeExtractor")
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.CodeExtractor")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_not_executable_blocks_acceptance(self, mock_orca_cls, mock_reviewer_cls, mock_ce_cls):
         """not_executable (CRITICAL severity) must block acceptance."""
         mock_ce_cls.language_for_domain.return_value = "python"
@@ -132,9 +132,9 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is False
         assert result["has_blocking_finding"] is True
 
-    @patch("src.core.director.CodeExtractor")
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.CodeExtractor")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_timeout_blocks_acceptance(self, mock_orca_cls, mock_reviewer_cls, mock_ce_cls):
         """timeout (HIGH severity) must block acceptance."""
         mock_ce_cls.language_for_domain.return_value = "python"
@@ -159,8 +159,8 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is False
         assert result["has_blocking_finding"] is True
 
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_execution_passed_does_not_block(self, mock_orca_cls, mock_reviewer_cls):
         """execution_passed (LOW severity) must NOT block acceptance."""
         mock_orca = MagicMock()
@@ -183,8 +183,8 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is True
         assert result["has_blocking_finding"] is False
 
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_no_code_found_does_not_block(self, mock_orca_cls, mock_reviewer_cls):
         """no_code_found (LOW severity) must NOT block acceptance."""
         mock_orca = MagicMock()
@@ -207,8 +207,8 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is True
         assert result["has_blocking_finding"] is False
 
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_sandbox_error_does_not_block(self, mock_orca_cls, mock_reviewer_cls):
         """sandbox_error (LOW severity) must NOT block acceptance."""
         mock_orca = MagicMock()
@@ -225,8 +225,8 @@ class TestBlockingClassesVeto:
         assert result["accepted"] is True
         assert result["has_blocking_finding"] is False
 
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_language_not_supported_does_not_block(self, mock_orca_cls, mock_reviewer_cls):
         """language_not_supported (LOW severity) must NOT block acceptance."""
         mock_orca = MagicMock()
@@ -253,9 +253,9 @@ class TestBlockingClassesVeto:
 class TestCombinedScore:
     """Test that combined_score includes execution findings."""
 
-    @patch("src.core.director.CodeExtractor")
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.CodeExtractor")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_combined_score_includes_execution_passed(self, mock_orca_cls, mock_reviewer_cls, mock_ce_cls):
         """combined_score = (cto + coo + execution) / 3 when execution passed."""
         mock_ce_cls.language_for_domain.return_value = "python"
@@ -280,9 +280,9 @@ class TestCombinedScore:
         # (90 + 80 + 100) / 3 = 90.0
         assert result["combined_score"] == 90.0
 
-    @patch("src.core.director.CodeExtractor")
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.CodeExtractor")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_combined_score_includes_execution_failed(self, mock_orca_cls, mock_reviewer_cls, mock_ce_cls):
         """combined_score = (cto + coo + 0) / 3 when execution failed."""
         mock_ce_cls.language_for_domain.return_value = "python"
@@ -307,8 +307,8 @@ class TestCombinedScore:
         # (90 + 80 + 0) / 3 = 56.67
         assert result["combined_score"] == pytest.approx(56.67, abs=0.1)
 
-    @patch("src.core.director.AdversarialReviewer")
-    @patch("src.core.director.OrcaExecutionManager")
+    @patch("school_core.director.review.AdversarialReviewer")
+    @patch("school_core.director.review.OrcaExecutionManager")
     def test_combined_score_execution_not_run(self, mock_orca_cls, mock_reviewer_cls):
         """combined_score = (cto + coo + 50) / 3 when execution not run."""
         mock_orca = MagicMock()

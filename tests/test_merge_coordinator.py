@@ -2,9 +2,9 @@
 
 import pytest
 
-from src.review.exact_sha_verifier import CheckRun, HumanApproval, PullRequestSnapshot, RequiredPolicy, VerificationResult
-from src.tools.merge_coordinator import CoordinatorError, MergeCoordinator
-from src.sensors.state_journal import ConflictError, StateJournal
+from school_core.review.exact_sha_verifier import CheckRun, HumanApproval, PullRequestSnapshot, RequiredPolicy, VerificationResult
+from school_core.tools.merge_coordinator import CoordinatorError, MergeCoordinator
+from school_core.sensors.state_journal import ConflictError, StateJournal
 
 
 class FakeEligibility:

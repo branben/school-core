@@ -3,8 +3,8 @@
 import threading
 from unittest.mock import patch
 
-import src.core.director as director
-from src.review.adversarial_reviewer import LensType, ReviewResult, Verdict
+import school_core.director as director
+from school_core.review.adversarial_reviewer import LensType, ReviewResult, Verdict
 from bookbag import write_bookbag
 
 
@@ -25,9 +25,9 @@ def test_normal_review_can_skip_non_gating_narrative_enrichment():
         task="write docs",
         output="docs",
     )
-    with patch("src.core.director.AdversarialReviewer", _PassingReviewer), \
-         patch("src.core.director.call_model", side_effect=RuntimeError("no model in test")), \
-         patch("src.core.director._synthesize_judge_narratives") as narrative:
+    with patch("school_core.director.AdversarialReviewer", _PassingReviewer), \
+         patch("school_core.director.call_model", side_effect=RuntimeError("no model in test")), \
+         patch("school_core.director._synthesize_judge_narratives") as narrative:
         result = director._run_two_judge_review(
             bead=bead,
             output="docs",
@@ -67,9 +67,9 @@ def test_cto_and_coo_reviews_overlap_and_merge_deterministically():
         task="write docs",
         output="docs",
     )
-    with patch("src.core.director.AdversarialReviewer", _BarrierReviewer), \
-         patch("src.core.director.call_model", side_effect=RuntimeError("no model in test")), \
-         patch("src.core.director._synthesize_judge_narratives", return_value=(None, None)):
+    with patch("school_core.director.AdversarialReviewer", _BarrierReviewer), \
+         patch("school_core.director.call_model", side_effect=RuntimeError("no model in test")), \
+         patch("school_core.director._synthesize_judge_narratives", return_value=(None, None)):
         result = director._run_two_judge_review(
             bead=bead,
             output="docs",

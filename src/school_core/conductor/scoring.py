@@ -7,8 +7,8 @@ and batch scoring of reviewed bookbags.
 from __future__ import annotations
 
 from bookbag import read_bookbag
-from director import evaluate_and_update
-from scoring import ScoreStore
+from school_core.director import evaluate_and_update
+from school_core.core.scoring import ScoreStore
 
 
 def _compute_task_score(bag: dict) -> float:
