@@ -42,49 +42,65 @@ jobs:
               d = json.load(sys.stdin)
               models = d.get('data', [])
               print('Models available:', len(models))
-              # Show a few free/cheap models
-              free = [m['id'] for m in models if ':free' in m['id']][:5]
+              free = [m['id'] for m in models if ':free' in m['id']][:8]
               print('Free models sample:', free)
           except Exception as e:
               print('FAIL parsing models:', e)
-              print('Raw (first 500):', sys.stdin.read()[:500] if False else '')
               sys.exit(1)
           "
 
-      - name: Test chat completion (free model)
+      - name: Test chat completion (free model, with retry)
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "=== Chat completion via OpenRouter ==="
-          # Use a free model to avoid cost
-          MODEL="meta-llama/llama-3.3-70b-instruct:free"
-          echo "Model: $MODEL"
-          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-            -d "{
-              \"model\": \"$MODEL\",
-              \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in one sentence.\"}],
-              \"max_tokens\": 50
-            }" --max-time 60)
-          echo "Response (first 1000 chars):"
-          echo "$RESPONSE" | head -c 1000
+          echo "=== Chat completion via OpenRouter (free model) ==="
+          # Get list of free models
+          FREE_MODELS=$(curl -s https://openrouter.ai/api/v1/models \
+            -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "
+          import sys,json
+          ids=[m['id'] for m in json.load(sys.stdin).get('data',[]) if ':free' in m['id']]
+          print('\n'.join(ids[:6]))
+          ")
+          echo "Candidate free models:"
+          echo "$FREE_MODELS"
           echo ""
-          echo "$RESPONSE" | python3 -c "
-          import sys, json
+          SUCCESS=0
+          for MODEL in $FREE_MODELS; do
+            echo "--- Trying model: $MODEL ---"
+            RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
+              -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+              -d "{
+                \"model\": \"$MODEL\",
+                \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in one sentence.\"}],
+                \"max_tokens\": 50
+              }" --max-time 60)
+            echo "Response: $(echo "$RESPONSE" | head -c 300)"
+            echo ""
+            if echo "$RESPONSE" | python3 -c "
+          import sys,json
           try:
-              d = json.load(sys.stdin)
+              d=json.load(sys.stdin)
               if 'error' in d:
-                  print('API ERROR:', d['error'])
                   sys.exit(1)
-              content = d['choices'][0]['message']['content']
-              print('SUCCESS: Got response:', content[:200])
-              print('Model used:', d.get('model', 'unknown'))
-              print('Usage:', d.get('usage', {}))
-          except Exception as e:
-              print('FAIL parsing response:', e)
+              c=d['choices'][0]['message']['content']
+              print('SUCCESS:', c[:200])
+              print('Model used:', d.get('model','unknown'))
+              print('Usage:', d.get('usage',{}))
+              sys.exit(0)
+          except Exception:
               sys.exit(1)
-          "
+          " 2>/dev/null; then
+              SUCCESS=1
+              echo "Chat completion succeeded with $MODEL"
+              break
+            fi
+            echo "Model $MODEL failed, trying next..."
+          done
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "ERROR: All free models failed"
+            exit 1
+          fi
 
       - name: Test chat completion (paid cheap model, fallback)
         env:
