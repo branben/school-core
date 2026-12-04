@@ -6,10 +6,10 @@
 # using OpenRouter's free models as the backend.
 #
 # Flow:
-#   1. Install + start OmniRoute (localhost:20128)
+#   1. Install + start OmniRoute (localhost:20128) with OMNIROUTE_API_KEY
 #   2. Register OpenRouter as a provider (omniroute providers add openrouter)
 #   3. Test provider connection
-#   4. Test chat completion through OmniRoute (model routed to OpenRouter)
+#   4. Test chat completion through OmniRoute (model "auto" routes to OpenRouter)
 name: OmniRoute + OpenRouter Path C PoC
 
 on:
@@ -42,6 +42,9 @@ jobs:
           omniroute --version 2>/dev/null || echo "version check failed (may still work)"
 
       - name: Start OmniRoute gateway
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          REQUIRE_API_KEY: "true"
         run: |
           echo "=== Starting OmniRoute in background ==="
           export DATA_DIR=/tmp/omniroute-data
@@ -52,7 +55,7 @@ jobs:
           echo "$OMNI_PID" > /tmp/omniroute.pid
           echo "=== Waiting for gateway readiness ==="
           for i in $(seq 1 30); do
-            if curl -s http://localhost:20128/v1/models >/dev/null 2>&1; then
+            if curl -s http://localhost:20128/v1/models -H "Authorization: Bearer $OMNIROUTE_API_KEY" >/dev/null 2>&1; then
               echo "Gateway ready after ${i}s"
               break
             fi
@@ -83,7 +86,6 @@ jobs:
           OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
         run: |
           echo "=== Testing OpenRouter provider connection ==="
-          # Find the openrouter connection ID
           CONN_ID=$(omniroute providers list 2>/dev/null | grep -i openrouter | head -1 | awk '{print $1}')
           if [ -z "$CONN_ID" ]; then
             echo "Could not find openrouter connection ID — skipping connection test"
@@ -95,27 +97,12 @@ jobs:
       - name: Test chat completion through OmniRoute (OpenRouter backend)
         env:
           OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "=== Chat completion via OmniRoute → OpenRouter ==="
-          # Get a free model from OpenRouter
-          FREE_MODEL=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "
-          import sys, json
-          models = [m['id'] for m in json.load(sys.stdin).get('data', []) if ':free' in m['id']]
-          print(models[0] if models else '')
-          " 2>/dev/null)
-          echo "Using OpenRouter free model: $FREE_MODEL"
-
-          if [ -z "$FREE_MODEL" ]; then
-            echo "ERROR: no free models found on OpenRouter"
-            exit 1
-          fi
-
-          # Try the model through OmniRoute
+          echo "=== Chat completion via OmniRoute -> OpenRouter (model: auto) ==="
           RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $OMNIROUTE_API_KEY" \
-            -d "{\"model\":\"$FREE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in one sentence.\"}],\"max_tokens\":50}" \
+            -d '{"model":"auto","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":50}' \
             --max-time 60)
           echo "Response: $RESPONSE" | head -c 1000
           echo ""
@@ -128,7 +115,8 @@ jobs:
                   print('FAIL:', d['error'].get('message', d['error'])[:200])
                   sys.exit(1)
               content = d['choices'][0]['message']['content']
-              print('SUCCESS: Got response:', content[:100])
+              model = d.get('model', 'unknown')
+              print('SUCCESS: model=%s, response=%s' % (model, content[:100]))
           except Exception as e:
               print('FAIL:', e)
               sys.exit(1)
