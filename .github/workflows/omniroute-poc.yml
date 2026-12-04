@@ -1,10 +1,16 @@
-# OmniRoute Model Relay PoC — Test if the gateway runs in GitHub Actions
+# OmniRoute + OpenRouter Path C PoC
 #
-# OmniRoute is an npm package (npm install -g omniroute) that serves an
-# OpenAI-compatible API at localhost:20128. This PoC tests whether it can
-# run in a GitHub Actions runner as a model relay for school-core's student
-# agent.
-name: OmniRoute Model Relay PoC
+# Tests the user's preferred integration: OmniRoute as the gateway (keeping
+# all its routing/fallback/A2A/tools), with OpenRouter configured as a
+# provider inside OmniRoute via the CLI. This keeps OmniRoute's value while
+# using OpenRouter's free models as the backend.
+#
+# Flow:
+#   1. Install + start OmniRoute (localhost:20128)
+#   2. Register OpenRouter as a provider (omniroute providers add openrouter)
+#   3. Test provider connection
+#   4. Test chat completion through OmniRoute (model routed to OpenRouter)
+name: OmniRoute + OpenRouter Path C PoC
 
 on:
   workflow_dispatch:
@@ -13,16 +19,19 @@ permissions:
   contents: read
 
 jobs:
-  omniroute-test:
-    name: OmniRoute gateway in GitHub Actions runner
+  omniroute-openrouter-test:
+    name: OmniRoute gateway with OpenRouter provider
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
-      - name: Check npm availability
+      - name: Check secret availability
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "Node: $(node --version)"
-          echo "npm: $(npm --version)"
-          echo "npx: $(npx --version 2>/dev/null || echo 'npx not found')"
+          if [ -z "$OPENROUTER_API_KEY" ]; then echo "ERROR: OPENROUTER_API_KEY secret not set"; exit 1; fi
+          echo "OPENROUTER_API_KEY is set (${#OPENROUTER_API_KEY} chars)"
+          if [ -z "$OMNIROUTE_API_KEY" ]; then echo "WARNING: OMNIROUTE_API_KEY not set — using default"; fi
 
       - name: Install OmniRoute
         run: |
@@ -35,15 +44,12 @@ jobs:
       - name: Start OmniRoute gateway
         run: |
           echo "=== Starting OmniRoute in background ==="
-          # OmniRoute needs a data directory; use /tmp to avoid permission issues
           export DATA_DIR=/tmp/omniroute-data
           mkdir -p /tmp/omniroute-data
-          # Start in background, redirect output to log file
           nohup omniroute > /tmp/omniroute.log 2>&1 &
           OMNI_PID=$!
           echo "OmniRoute PID: $OMNI_PID"
           echo "$OMNI_PID" > /tmp/omniroute.pid
-          # Wait for gateway to be ready (poll /v1/models)
           echo "=== Waiting for gateway readiness ==="
           for i in $(seq 1 30); do
             if curl -s http://localhost:20128/v1/models >/dev/null 2>&1; then
@@ -59,58 +65,74 @@ jobs:
             sleep 1
           done
 
-      - name: Verify gateway responds
+      - name: Register OpenRouter as a provider
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "=== GET /v1/models ==="
-          curl -s http://localhost:20128/v1/models | head -c 500
-          echo ""
-          echo "=== Gateway health ==="
-          curl -s http://localhost:20128/v1/models | python3 -c "import sys,json; d=json.load(sys.stdin); print('Models available:', len(d.get('data',[])))" 2>/dev/null || echo "Could not parse models response"
+          echo "=== Adding OpenRouter provider to OmniRoute ==="
+          omniroute providers add openrouter \
+            --credential-env OPENROUTER_API_KEY \
+            --yes \
+            --json 2>&1 | tail -20
+          echo "=== Verify provider was added ==="
+          omniroute providers list 2>&1 | grep -i openrouter || echo "WARNING: openrouter not found in provider list"
 
-      - name: Test chat completion (keyless provider)
+      - name: Test OpenRouter provider connection
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
         run: |
-          echo "=== Testing chat completion via auto model ==="
+          echo "=== Testing OpenRouter provider connection ==="
+          # Find the openrouter connection ID
+          CONN_ID=$(omniroute providers list 2>/dev/null | grep -i openrouter | head -1 | awk '{print $1}')
+          if [ -z "$CONN_ID" ]; then
+            echo "Could not find openrouter connection ID — skipping connection test"
+            exit 0
+          fi
+          echo "Connection ID: $CONN_ID"
+          omniroute providers test "$CONN_ID" 2>&1 | tail -10
+
+      - name: Test chat completion through OmniRoute (OpenRouter backend)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Chat completion via OmniRoute → OpenRouter ==="
+          # Get a free model from OpenRouter
+          FREE_MODEL=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "
+          import sys, json
+          models = [m['id'] for m in json.load(sys.stdin).get('data', []) if ':free' in m['id']]
+          print(models[0] if models else '')
+          " 2>/dev/null)
+          echo "Using OpenRouter free model: $FREE_MODEL"
+
+          if [ -z "$FREE_MODEL" ]; then
+            echo "ERROR: no free models found on OpenRouter"
+            exit 1
+          fi
+
+          # Try the model through OmniRoute
           RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
             -H "Content-Type: application/json" \
-            -d '{
-              "model": "auto",
-              "messages": [{"role": "user", "content": "Say hello in one sentence."}],
-              "max_tokens": 50
-            }' --max-time 30)
+            -H "Authorization: Bearer $OMNIROUTE_API_KEY" \
+            -d "{\"model\":\"$FREE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in one sentence.\"}],\"max_tokens\":50}" \
+            --max-time 60)
           echo "Response: $RESPONSE" | head -c 1000
           echo ""
-          # Check if we got a valid response
+
           echo "$RESPONSE" | python3 -c "
           import sys, json
           try:
               d = json.load(sys.stdin)
+              if 'error' in d:
+                  print('FAIL:', d['error'].get('message', d['error'])[:200])
+                  sys.exit(1)
               content = d['choices'][0]['message']['content']
               print('SUCCESS: Got response:', content[:100])
           except Exception as e:
               print('FAIL:', e)
-              print('Raw:', sys.stdin.read()[:500] if False else '')
-          " 2>&1 || echo "Parse failed"
-
-      - name: Test with OmniRoute API key (if configured)
-        env:
-          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
-        run: |
-          if [ -z "$OMNIROUTE_API_KEY" ]; then
-            echo "No OMNIROUTE_API_KEY secret configured — skipping authenticated test"
-            echo "The keyless provider test above is sufficient for PoC"
-            exit 0
-          fi
-          echo "=== Testing authenticated chat completion ==="
-          RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $OMNIROUTE_API_KEY" \
-            -d '{
-              "model": "auto",
-              "messages": [{"role": "user", "content": "Say hello in one sentence."}],
-              "max_tokens": 50
-            }' --max-time 30)
-          echo "Response: $RESPONSE" | head -c 1000
-          echo ""
+              sys.exit(1)
+          "
 
       - name: Stop OmniRoute
         if: always()
