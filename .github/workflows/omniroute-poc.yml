@@ -1,0 +1,123 @@
+# OmniRoute Model Relay PoC — Test if the gateway runs in GitHub Actions
+#
+# OmniRoute is an npm package (npm install -g omniroute) that serves an
+# OpenAI-compatible API at localhost:20128. This PoC tests whether it can
+# run in a GitHub Actions runner as a model relay for school-core's student
+# agent.
+name: OmniRoute Model Relay PoC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  omniroute-test:
+    name: OmniRoute gateway in GitHub Actions runner
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Check npm availability
+        run: |
+          echo "Node: $(node --version)"
+          echo "npm: $(npm --version)"
+          echo "npx: $(npx --version 2>/dev/null || echo 'npx not found')"
+
+      - name: Install OmniRoute
+        run: |
+          echo "=== Installing OmniRoute via npm ==="
+          npm install -g omniroute 2>&1 | tail -5
+          echo "=== Verify installation ==="
+          which omniroute
+          omniroute --version 2>/dev/null || echo "version check failed (may still work)"
+
+      - name: Start OmniRoute gateway
+        run: |
+          echo "=== Starting OmniRoute in background ==="
+          # OmniRoute needs a data directory; use /tmp to avoid permission issues
+          export DATA_DIR=/tmp/omniroute-data
+          mkdir -p /tmp/omniroute-data
+          # Start in background, redirect output to log file
+          nohup omniroute > /tmp/omniroute.log 2>&1 &
+          OMNI_PID=$!
+          echo "OmniRoute PID: $OMNI_PID"
+          echo "$OMNI_PID" > /tmp/omniroute.pid
+          # Wait for gateway to be ready (poll /v1/models)
+          echo "=== Waiting for gateway readiness ==="
+          for i in $(seq 1 30); do
+            if curl -s http://localhost:20128/v1/models >/dev/null 2>&1; then
+              echo "Gateway ready after ${i}s"
+              break
+            fi
+            if [ $i -eq 30 ]; then
+              echo "Gateway failed to start within 30s"
+              echo "=== OmniRoute log (last 30 lines) ==="
+              tail -30 /tmp/omniroute.log
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - name: Verify gateway responds
+        run: |
+          echo "=== GET /v1/models ==="
+          curl -s http://localhost:20128/v1/models | head -c 500
+          echo ""
+          echo "=== Gateway health ==="
+          curl -s http://localhost:20128/v1/models | python3 -c "import sys,json; d=json.load(sys.stdin); print('Models available:', len(d.get('data',[])))" 2>/dev/null || echo "Could not parse models response"
+
+      - name: Test chat completion (keyless provider)
+        run: |
+          echo "=== Testing chat completion via auto model ==="
+          RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -d '{
+              "model": "auto",
+              "messages": [{"role": "user", "content": "Say hello in one sentence."}],
+              "max_tokens": 50
+            }' --max-time 30)
+          echo "Response: $RESPONSE" | head -c 1000
+          echo ""
+          # Check if we got a valid response
+          echo "$RESPONSE" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              content = d['choices'][0]['message']['content']
+              print('SUCCESS: Got response:', content[:100])
+          except Exception as e:
+              print('FAIL:', e)
+              print('Raw:', sys.stdin.read()[:500] if False else '')
+          " 2>&1 || echo "Parse failed"
+
+      - name: Test with OmniRoute API key (if configured)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          if [ -z "$OMNIROUTE_API_KEY" ]; then
+            echo "No OMNIROUTE_API_KEY secret configured — skipping authenticated test"
+            echo "The keyless provider test above is sufficient for PoC"
+            exit 0
+          fi
+          echo "=== Testing authenticated chat completion ==="
+          RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OMNIROUTE_API_KEY" \
+            -d '{
+              "model": "auto",
+              "messages": [{"role": "user", "content": "Say hello in one sentence."}],
+              "max_tokens": 50
+            }' --max-time 30)
+          echo "Response: $RESPONSE" | head -c 1000
+          echo ""
+
+      - name: Stop OmniRoute
+        if: always()
+        run: |
+          if [ -f /tmp/omniroute.pid ]; then
+            kill $(cat /tmp/omniroute.pid) 2>/dev/null || true
+            echo "OmniRoute stopped"
+          fi
+          echo "=== OmniRoute log (last 20 lines) ==="
+          tail -20 /tmp/omniroute.log 2>/dev/null || echo "No log file"
