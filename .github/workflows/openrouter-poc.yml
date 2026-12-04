@@ -17,18 +17,13 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          if [ -z "$OPENROUTER_API_KEY" ]; then
-            echo "ERROR: OPENROUTER_API_KEY secret is not set"
-            exit 1
-          fi
+          if [ -z "$OPENROUTER_API_KEY" ]; then echo "ERROR: secret not set"; exit 1; fi
           echo "OPENROUTER_API_KEY is set (${#OPENROUTER_API_KEY} chars)"
-          echo "Key prefix: ${OPENROUTER_API_KEY:0:8}..."
 
       - name: Test OpenRouter /models endpoint
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "=== GET https://openrouter.ai/api/v1/models ==="
           RESPONSE=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" --max-time 30)
           echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('Models available:', len(d.get('data',[]))); print('Free sample:', [m['id'] for m in d.get('data',[]) if ':free' in m['id']][:5])"
 
