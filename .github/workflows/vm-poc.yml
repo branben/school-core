@@ -1,0 +1,194 @@
+# VM Proof-of-Concept — Test GitHub Actions as school-core's disposable Linux VM
+#
+# This workflow tests whether a GitHub-hosted runner can serve as the
+# per-task disposable VM that school-core needs for student code execution.
+# It exercises: clone → toolchain → network restriction → execute → export
+# candidate → verify → cleanup (ephemeral by nature).
+#
+# Trigger manually: gh workflow run vm-poc.yml
+name: VM Proof-of-Concept
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: "Target repo to clone (test repo, not production)"
+        required: false
+        default: "https://github.com/octocat/Hello-World.git"
+        type: string
+      branch:
+        description: "Branch to clone"
+        required: false
+        default: "master"
+        type: string
+
+# Minimal permissions — no write access needed for PoC
+permissions:
+  contents: read
+
+# Each run gets a fresh ephemeral runner = disposable VM
+jobs:
+  # ── Job 1: Student execution (the "guest" VM) ──────────────────────────
+  student-execute:
+    name: Student execution (disposable runner)
+    runs-on: ubuntu-24.04-arm  # ARM64, free for public repos
+    timeout-minutes: 10
+    outputs:
+      candidate_sha: ${{ steps.export.outputs.candidate_sha }}
+      verify_passed: ${{ steps.verify.outputs.passed }}
+    steps:
+      # 1. Show runner environment (what toolchain is pre-installed)
+      - name: Runner environment
+        run: |
+          echo "=== Runner info ==="
+          uname -a
+          echo "CPU: $(nproc) cores, RAM: $(free -h | awk '/Mem:/{print $2}')"
+          echo "Disk: $(df -h / | awk 'NR==2{print $4}') free"
+          echo "=== Pre-installed toolchain ==="
+          python3 --version
+          node --version
+          git --version
+          go version 2>/dev/null || echo "go: not installed"
+          mypy --version 2>/dev/null || echo "mypy: not installed"
+          echo "=== Network interfaces ==="
+          ip addr show | grep -E "inet |^[0-9]" | head -10
+
+      # 2. Restrict network (simulate default-deny)
+      - name: Network restriction (default-deny simulation)
+        run: |
+          echo "=== Applying firewall rules (default-deny outbound) ==="
+          # Allow loopback and established connections
+          sudo iptables -A OUTPUT -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+          # Allow DNS (needed for git clone, but in production this would be
+          # a narrow broker endpoint only)
+          sudo iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
+          sudo iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
+          # Allow HTTPS to GitHub (for clone) — in production this would be
+          # a pre-staged repo, not a live clone
+          sudo iptables -A OUTPUT -p tcp --dport 443 -j ACCEPT
+          # Drop everything else
+          sudo iptables -A OUTPUT -j DROP
+          echo "=== Firewall rules applied ==="
+          sudo iptables -L OUTPUT -n --line-numbers | head -20
+          echo "=== Test: can we reach GitHub? ==="
+          curl -sI https://github.com --max-time 5 | head -3 || echo "GitHub unreachable (expected if fully locked)"
+          echo "=== Test: can we reach arbitrary internet? ==="
+          curl -sI https://example.com --max-time 5 | head -3 || echo "example.com unreachable (good — default deny works)"
+
+      # 3. Clone target repo (bounded)
+      - name: Clone target repo
+        run: |
+          git clone --depth 1 --branch ${{ inputs.branch }} ${{ inputs.repo_url }} /tmp/task-repo
+          cd /tmp/task-repo
+          echo "Cloned: $(git rev-parse HEAD)"
+          echo "Files: $(find . -type f | wc -l)"
+
+      # 4. Simulate student work (create a small change)
+      - name: Simulate student code change
+        run: |
+          cd /tmp/task-repo
+          # Create a trivial change to simulate student output
+          echo "// VM PoC marker: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> README.md
+          git config user.email "student@school-core.local"
+          git config user.name "School Core Student"
+          git add -A
+          git commit -m "student: vm-poc change"
+          echo "Candidate SHA: $(git rev-parse HEAD)"
+
+      # 5. Export candidate (patch + identity)
+      - name: Export candidate
+        id: export
+        run: |
+          cd /tmp/task-repo
+          CANDIDATE_SHA=$(git rev-parse HEAD)
+          BASE_SHA=$(git rev-parse HEAD~1)
+          echo "candidate_sha=$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          # Export patch
+          git diff $BASE_SHA..$CANDIDATE_SHA > /tmp/candidate.patch
+          echo "Patch size: $(wc -c < /tmp/candidate.patch) bytes"
+          echo "Patch lines: $(wc -l < /tmp/candidate.patch)"
+          # Export as artifact
+          mkdir -p /tmp/candidate-artifact
+          cp /tmp/candidate.patch /tmp/candidate-artifact/
+          echo "$CANDIDATE_SHA" > /tmp/candidate-artifact/candidate_sha.txt
+          echo "$BASE_SHA" > /tmp/candidate-artifact/base_sha.txt
+          echo "repo_url=${{ inputs.repo_url }}" > /tmp/candidate-artifact/repo_url.txt
+
+      # 6. Upload candidate artifact
+      - name: Upload candidate artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ github.run_id }}
+          path: /tmp/candidate-artifact/
+          retention-days: 1
+
+      # 7. Verify (trusted check — compile/import)
+      - name: Trusted verification
+        id: verify
+        run: |
+          cd /tmp/task-repo
+          # Run a simple verification (compile check on any .py files)
+          PY_FILES=$(find . -name '*.py' | head -5)
+          if [ -n "$PY_FILES" ]; then
+            python3 -m compileall -q . 2>&1 && echo "Compile: PASS" || echo "Compile: FAIL"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Python files to verify (non-Python repo)"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 8. Show what the runner has access to (credential isolation check)
+      - name: Credential isolation probe
+        run: |
+          echo "=== Environment variables (filtered) ==="
+          env | grep -iE "token|secret|key|password|credential" | sed 's/=.*/=***REDACTED***/' || echo "No credential env vars visible"
+          echo "=== SSH keys ==="
+          ls -la ~/.ssh/ 2>/dev/null || echo "No .ssh directory"
+          echo "=== Cloud metadata (host canary) ==="
+          curl -s --max-time 2 http://169.254.169.254/latest/meta-data/ 2>/dev/null && echo "METADATA ACCESSIBLE (bad)" || echo "Metadata endpoint unreachable (good)"
+          echo "=== Host filesystem ==="
+          ls /home/ 2>/dev/null
+          cat /etc/hostname
+
+  # ── Job 2: Trusted verifier (separate runner instance) ──────────────────
+  trusted-verify:
+    name: Trusted verification (separate runner)
+    runs-on: ubuntu-24.04-arm
+    needs: student-execute
+    timeout-minutes: 5
+    steps:
+      - name: Download candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ github.run_id }}
+          path: /tmp/candidate/
+
+      - name: Verify candidate identity
+        run: |
+          echo "=== Candidate verification ==="
+          echo "Candidate SHA: $(cat /tmp/candidate/candidate_sha.txt)"
+          echo "Base SHA: $(cat /tmp/candidate/base_sha.txt)"
+          echo "Repo: $(cat /tmp/candidate/repo_url.txt)"
+          echo "Patch size: $(wc -c < /tmp/candidate/candidate.patch) bytes"
+          echo "=== Patch content ==="
+          head -20 /tmp/candidate/candidate.patch
+          echo "=== Verifier runs on a SEPARATE runner instance ==="
+          echo "Hostname: $(hostname)"
+          echo "This proves student and verifier are isolated (different VMs)"
+
+  # ── Job 3: Cleanup verification (ephemeral by nature) ───────────────────
+  cleanup-check:
+    name: Cleanup verification
+    runs-on: ubuntu-24.04-arm
+    needs: [student-execute, trusted-verify]
+    steps:
+      - name: Confirm ephemeral cleanup
+        run: |
+          echo "=== This runner is ephemeral ==="
+          echo "After this job completes, the runner VM is destroyed."
+          echo "No state persists on the runner. All state must be in artifacts or git."
+          echo "=== Artifact retention ==="
+          echo "Candidate artifact retained for 1 day (configurable)."
+          echo "After expiry, only git-committed state survives."

@@ -1,0 +1,173 @@
+# OmniRoute + OpenRouter Path C PoC
+#
+# Tests the user's preferred integration: OmniRoute as the gateway (keeping
+# all its routing/fallback/A2A/tools), with OpenRouter configured as a
+# provider inside OmniRoute via the CLI. This keeps OmniRoute's value while
+# using OpenRouter's free models as the backend.
+#
+# Also exercises OmniRoute tools that are underutilized in the current
+# school-core setup: resilience (circuit breakers), compression (token
+# reduction), and cost tracking.
+#
+# Flow:
+#   1. Install + start OmniRoute (localhost:20128) with OMNIROUTE_API_KEY
+#   2. Register OpenRouter as a provider
+#   3. Configure resilience (circuit breaker + cooldown)
+#   4. Configure compression (hybrid engine, token budget)
+#   5. Test chat completion through OmniRoute (model "auto" routes to OpenRouter)
+#   6. Report cost/usage
+name: OmniRoute + OpenRouter Path C PoC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  omniroute-openrouter-test:
+    name: OmniRoute gateway with OpenRouter provider
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Check secret availability
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then echo "ERROR: OPENROUTER_API_KEY secret not set"; exit 1; fi
+          echo "OPENROUTER_API_KEY is set (${#OPENROUTER_API_KEY} chars)"
+          if [ -z "$OMNIROUTE_API_KEY" ]; then echo "WARNING: OMNIROUTE_API_KEY not set — using default"; fi
+
+      - name: Install OmniRoute
+        run: |
+          echo "=== Installing OmniRoute via npm ==="
+          npm install -g omniroute 2>&1 | tail -5
+          echo "=== Verify installation ==="
+          which omniroute
+          omniroute --version 2>/dev/null || echo "version check failed (may still work)"
+
+      - name: Start OmniRoute gateway
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          REQUIRE_API_KEY: "true"
+        run: |
+          echo "=== Starting OmniRoute in background ==="
+          export DATA_DIR=/tmp/omniroute-data
+          mkdir -p /tmp/omniroute-data
+          nohup omniroute > /tmp/omniroute.log 2>&1 &
+          OMNI_PID=$!
+          echo "OmniRoute PID: $OMNI_PID"
+          echo "$OMNI_PID" > /tmp/omniroute.pid
+          echo "=== Waiting for gateway readiness ==="
+          for i in $(seq 1 30); do
+            if curl -s http://localhost:20128/v1/models -H "Authorization: Bearer $OMNIROUTE_API_KEY" >/dev/null 2>&1; then
+              echo "Gateway ready after ${i}s"
+              break
+            fi
+            if [ $i -eq 30 ]; then
+              echo "Gateway failed to start within 30s"
+              echo "=== OmniRoute log (last 30 lines) ==="
+              tail -30 /tmp/omniroute.log
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - name: Register OpenRouter as a provider
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Adding OpenRouter provider to OmniRoute ==="
+          omniroute providers add openrouter \
+            --credential-env OPENROUTER_API_KEY \
+            --yes \
+            --json 2>&1 | tail -5
+          echo "=== Verify provider was added ==="
+          omniroute providers list 2>&1 | grep -i openrouter || echo "WARNING: openrouter not found in provider list"
+
+      - name: Configure resilience (circuit breaker + cooldown)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Configuring resilience ==="
+          omniroute resilience config set \
+            --threshold 3 \
+            --reset-timeout 30000 \
+            --base-cooldown 5000 2>&1 | tail -5
+          echo "=== Resilience status ==="
+          omniroute resilience status 2>&1 | tail -10
+
+      - name: Configure compression (hybrid engine, token budget)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Configuring compression ==="
+          omniroute compression configure \
+            --engine hybrid \
+            --caveman-aggressiveness 0.5 \
+            --rtk-budget 4000 2>&1 | tail -5
+          echo "=== Compression status ==="
+          omniroute compression status 2>&1 | tail -10
+
+      - name: Test OpenRouter provider connection
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Testing OpenRouter provider connection ==="
+          CONN_ID=$(omniroute providers list 2>/dev/null | grep -i openrouter | head -1 | awk '{print $1}')
+          if [ -z "$CONN_ID" ]; then
+            echo "Could not find openrouter connection ID — skipping connection test"
+            exit 0
+          fi
+          echo "Connection ID: $CONN_ID"
+          omniroute providers test "$CONN_ID" 2>&1 | tail -10
+
+      - name: Test chat completion through OmniRoute (OpenRouter backend)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Chat completion via OmniRoute -> OpenRouter (model: auto) ==="
+          RESPONSE=$(curl -s -X POST http://localhost:20128/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OMNIROUTE_API_KEY" \
+            -d '{"model":"auto","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":50}' \
+            --max-time 60)
+          echo "Response: $RESPONSE" | head -c 1000
+          echo ""
+
+          echo "$RESPONSE" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              if 'error' in d:
+                  print('FAIL:', d['error'].get('message', d['error'])[:200])
+                  sys.exit(1)
+              content = d['choices'][0]['message']['content']
+              model = d.get('model', 'unknown')
+              print('SUCCESS: model=%s, response=%s' % (model, content[:100]))
+          except Exception as e:
+              print('FAIL:', e)
+              sys.exit(1)
+          "
+
+      - name: Report cost/usage
+        if: always()
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Cost report ==="
+          omniroute cost 2>&1 | tail -20 || echo "cost command failed (non-fatal)"
+          echo "=== Usage summary ==="
+          omniroute usage 2>&1 | tail -20 || echo "usage command failed (non-fatal)"
+
+      - name: Stop OmniRoute
+        if: always()
+        run: |
+          if [ -f /tmp/omniroute.pid ]; then
+            kill $(cat /tmp/omniroute.pid) 2>/dev/null || true
+            echo "OmniRoute stopped"
+          fi
+          echo "=== OmniRoute log (last 20 lines) ==="
+          tail -20 /tmp/omniroute.log 2>/dev/null || echo "No log file"

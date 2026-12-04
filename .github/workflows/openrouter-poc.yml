@@ -1,0 +1,64 @@
+# OpenRouter Direct PoC — Test direct model API call from GitHub Actions runner (Path B)
+name: OpenRouter Direct PoC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openrouter-test:
+    name: Direct OpenRouter call from runner
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check secret availability
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then echo "ERROR: secret not set"; exit 1; fi
+          echo "OPENROUTER_API_KEY is set (${#OPENROUTER_API_KEY} chars)"
+
+      - name: Test OpenRouter /models endpoint
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          RESPONSE=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" --max-time 30)
+          echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('Models available:', len(d.get('data',[]))); print('Free sample:', [m['id'] for m in d.get('data',[]) if ':free' in m['id']][:5])"
+
+      - name: Test chat completion (free model)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Chat completion via OpenRouter (free model) ==="
+          FREE_MODELS=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "import sys,json; print('\n'.join([m['id'] for m in json.load(sys.stdin).get('data',[]) if ':free' in m['id']][:6]))")
+          echo "Candidates:"
+          echo "$FREE_MODELS"
+          echo ""
+          SUCCESS=0
+          for MODEL in $FREE_MODELS; do
+            echo "--- Trying: $MODEL ---"
+            RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $OPENROUTER_API_KEY" -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in one sentence.\"}],\"max_tokens\":50}" --max-time 60)
+            echo "Response: $(echo "$RESPONSE" | head -c 200)"
+            echo ""
+            if echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(1) if 'error' in d else None; c=d['choices'][0]['message'].get('content'); sys.exit(1) if not c else None; print('SUCCESS:', c[:200]); sys.exit(0)" 2>/dev/null; then
+              SUCCESS=1
+              echo "Succeeded with $MODEL"
+              break
+            fi
+            echo "Failed, trying next..."
+          done
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "ERROR: all free models failed"
+            exit 1
+          fi
+
+      - name: Test chat completion (paid cheap model, fallback)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Fallback: paid cheap model ==="
+          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $OPENROUTER_API_KEY" -d '{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":10}' --max-time 60)
+          echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('ERROR:', d['error'].get('message','')[:200] if 'error' in d else 'SUCCESS: '+d['choices'][0]['message']['content'][:100])"
+          echo "Done (non-fatal)"
