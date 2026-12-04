@@ -1,0 +1,116 @@
+# OpenRouter Direct PoC — Test direct model API call from GitHub Actions runner (Path B)
+#
+# Bypasses OmniRoute entirely: calls OpenRouter's API directly from the
+# runner using the OPENROUTER_API_KEY secret. This is the simplest
+# integration path for school-core's student agent in a hosted runner.
+name: OpenRouter Direct PoC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openrouter-test:
+    name: Direct OpenRouter call from runner
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check secret availability
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "ERROR: OPENROUTER_API_KEY secret is not set"
+            exit 1
+          fi
+          echo "OPENROUTER_API_KEY is set (${#OPENROUTER_API_KEY} chars)"
+          echo "Key prefix: ${OPENROUTER_API_KEY:0:8}..."
+
+      - name: Test OpenRouter /models endpoint
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== GET https://openrouter.ai/api/v1/models ==="
+          RESPONSE=$(curl -s https://openrouter.ai/api/v1/models \
+            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+            --max-time 30)
+          echo "$RESPONSE" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              models = d.get('data', [])
+              print('Models available:', len(models))
+              # Show a few free/cheap models
+              free = [m['id'] for m in models if ':free' in m['id']][:5]
+              print('Free models sample:', free)
+          except Exception as e:
+              print('FAIL parsing models:', e)
+              print('Raw (first 500):', sys.stdin.read()[:500] if False else '')
+              sys.exit(1)
+          "
+
+      - name: Test chat completion (free model)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Chat completion via OpenRouter ==="
+          # Use a free model to avoid cost
+          MODEL="meta-llama/llama-3.3-70b-instruct:free"
+          echo "Model: $MODEL"
+          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+            -d "{
+              \"model\": \"$MODEL\",
+              \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in one sentence.\"}],
+              \"max_tokens\": 50
+            }" --max-time 60)
+          echo "Response (first 1000 chars):"
+          echo "$RESPONSE" | head -c 1000
+          echo ""
+          echo "$RESPONSE" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              if 'error' in d:
+                  print('API ERROR:', d['error'])
+                  sys.exit(1)
+              content = d['choices'][0]['message']['content']
+              print('SUCCESS: Got response:', content[:200])
+              print('Model used:', d.get('model', 'unknown'))
+              print('Usage:', d.get('usage', {}))
+          except Exception as e:
+              print('FAIL parsing response:', e)
+              sys.exit(1)
+          "
+
+      - name: Test chat completion (paid cheap model, fallback)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          echo "=== Fallback: paid cheap model ==="
+          MODEL="openai/gpt-4o-mini"
+          echo "Model: $MODEL"
+          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
+            -d "{
+              \"model\": \"$MODEL\",
+              \"messages\": [{\"role\": \"user\", \"content\": \"Reply with exactly: OK\"}],
+              \"max_tokens\": 10
+            }" --max-time 60)
+          echo "$RESPONSE" | python3 -c "
+          import sys, json
+          try:
+              d = json.load(sys.stdin)
+              if 'error' in d:
+                  print('API ERROR (expected if no credits):', d['error'].get('message','')[:200])
+              else:
+                  content = d['choices'][0]['message']['content']
+                  print('SUCCESS:', content[:100])
+          except Exception as e:
+              print('Parse error:', e)
+          "
+          echo "Done (non-fatal fallback test)"
