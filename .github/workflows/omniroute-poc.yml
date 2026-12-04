@@ -5,11 +5,17 @@
 # provider inside OmniRoute via the CLI. This keeps OmniRoute's value while
 # using OpenRouter's free models as the backend.
 #
+# Also exercises OmniRoute tools that are underutilized in the current
+# school-core setup: resilience (circuit breakers), compression (token
+# reduction), and cost tracking.
+#
 # Flow:
 #   1. Install + start OmniRoute (localhost:20128) with OMNIROUTE_API_KEY
-#   2. Register OpenRouter as a provider (omniroute providers add openrouter)
-#   3. Test provider connection
-#   4. Test chat completion through OmniRoute (model "auto" routes to OpenRouter)
+#   2. Register OpenRouter as a provider
+#   3. Configure resilience (circuit breaker + cooldown)
+#   4. Configure compression (hybrid engine, token budget)
+#   5. Test chat completion through OmniRoute (model "auto" routes to OpenRouter)
+#   6. Report cost/usage
 name: OmniRoute + OpenRouter Path C PoC
 
 on:
@@ -77,9 +83,33 @@ jobs:
           omniroute providers add openrouter \
             --credential-env OPENROUTER_API_KEY \
             --yes \
-            --json 2>&1 | tail -20
+            --json 2>&1 | tail -5
           echo "=== Verify provider was added ==="
           omniroute providers list 2>&1 | grep -i openrouter || echo "WARNING: openrouter not found in provider list"
+
+      - name: Configure resilience (circuit breaker + cooldown)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Configuring resilience ==="
+          omniroute resilience config set \
+            --threshold 3 \
+            --reset-timeout 30000 \
+            --base-cooldown 5000 2>&1 | tail -5
+          echo "=== Resilience status ==="
+          omniroute resilience status 2>&1 | tail -10
+
+      - name: Configure compression (hybrid engine, token budget)
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Configuring compression ==="
+          omniroute compression configure \
+            --engine hybrid \
+            --caveman-aggressiveness 0.5 \
+            --rtk-budget 4000 2>&1 | tail -5
+          echo "=== Compression status ==="
+          omniroute compression status 2>&1 | tail -10
 
       - name: Test OpenRouter provider connection
         env:
@@ -121,6 +151,16 @@ jobs:
               print('FAIL:', e)
               sys.exit(1)
           "
+
+      - name: Report cost/usage
+        if: always()
+        env:
+          OMNIROUTE_API_KEY: ${{ secrets.OMNIROUTE_API_KEY }}
+        run: |
+          echo "=== Cost report ==="
+          omniroute cost 2>&1 | tail -20 || echo "cost command failed (non-fatal)"
+          echo "=== Usage summary ==="
+          omniroute usage 2>&1 | tail -20 || echo "usage command failed (non-fatal)"
 
       - name: Stop OmniRoute
         if: always()
