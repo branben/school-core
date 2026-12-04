@@ -1,8 +1,4 @@
 # OpenRouter Direct PoC — Test direct model API call from GitHub Actions runner (Path B)
-#
-# Bypasses OmniRoute entirely: calls OpenRouter's API directly from the
-# runner using the OPENROUTER_API_KEY secret. This is the simplest
-# integration path for school-core's student agent in a hosted runner.
 name: OpenRouter Direct PoC
 
 on:
@@ -33,77 +29,33 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           echo "=== GET https://openrouter.ai/api/v1/models ==="
-          RESPONSE=$(curl -s https://openrouter.ai/api/v1/models \
-            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-            --max-time 30)
-          echo "$RESPONSE" | python3 -c "
-          import sys, json
-          try:
-              d = json.load(sys.stdin)
-              models = d.get('data', [])
-              print('Models available:', len(models))
-              free = [m['id'] for m in models if ':free' in m['id']][:8]
-              print('Free models sample:', free)
-          except Exception as e:
-              print('FAIL parsing models:', e)
-              sys.exit(1)
-          "
+          RESPONSE=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" --max-time 30)
+          echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('Models available:', len(d.get('data',[]))); print('Free sample:', [m['id'] for m in d.get('data',[]) if ':free' in m['id']][:5])"
 
-      - name: Test chat completion (free model, with retry)
+      - name: Test chat completion (free model)
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           echo "=== Chat completion via OpenRouter (free model) ==="
-          # Get list of free models
-          FREE_MODELS=$(curl -s https://openrouter.ai/api/v1/models \
-            -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "
-          import sys,json
-          ids=[m['id'] for m in json.load(sys.stdin).get('data',[]) if ':free' in m['id']]
-          print('\n'.join(ids[:6]))
-          ")
-          echo "Candidate free models:"
+          FREE_MODELS=$(curl -s https://openrouter.ai/api/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | python3 -c "import sys,json; print('\n'.join([m['id'] for m in json.load(sys.stdin).get('data',[]) if ':free' in m['id']][:6]))")
+          echo "Candidates:"
           echo "$FREE_MODELS"
           echo ""
           SUCCESS=0
           for MODEL in $FREE_MODELS; do
-            echo "--- Trying model: $MODEL ---"
-            RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
-              -H "Content-Type: application/json" \
-              -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-              -d "{
-                \"model\": \"$MODEL\",
-                \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in one sentence.\"}],
-                \"max_tokens\": 50
-              }" --max-time 60)
-            echo "Response: $(echo "$RESPONSE" | head -c 300)"
+            echo "--- Trying: $MODEL ---"
+            RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $OPENROUTER_API_KEY" -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in one sentence.\"}],\"max_tokens\":50}" --max-time 60)
+            echo "Response: $(echo "$RESPONSE" | head -c 200)"
             echo ""
-            if echo "$RESPONSE" | python3 -c "
-import sys,json
-try:
-    d=json.load(sys.stdin)
-    if 'error' in d:
-        print('ERR:', d['error'], file=sys.stderr)
-        sys.exit(1)
-    c=d['choices'][0]['message'].get('content')
-    print('CONTENT_REPR:', repr(c)[:200])
-    if not c:
-        sys.exit(1)
-    print('SUCCESS:', c[:200])
-    print('Model used:', d.get('model','unknown'))
-    print('Usage:', d.get('usage',{}))
-    sys.exit(0)
-except Exception as e:
-    print('EXC:', repr(e), file=sys.stderr)
-    sys.exit(1)
-" ; then
+            if echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(1) if 'error' in d else None; c=d['choices'][0]['message'].get('content'); sys.exit(1) if not c else None; print('SUCCESS:', c[:200]); sys.exit(0)" 2>/dev/null; then
               SUCCESS=1
-              echo "Chat completion succeeded with $MODEL"
+              echo "Succeeded with $MODEL"
               break
             fi
-            echo "Model $MODEL failed, trying next..."
+            echo "Failed, trying next..."
           done
           if [ "$SUCCESS" -ne 1 ]; then
-            echo "ERROR: All free models failed"
+            echo "ERROR: all free models failed"
             exit 1
           fi
 
@@ -112,26 +64,6 @@ except Exception as e:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           echo "=== Fallback: paid cheap model ==="
-          MODEL="openai/gpt-4o-mini"
-          echo "Model: $MODEL"
-          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-            -d "{
-              \"model\": \"$MODEL\",
-              \"messages\": [{\"role\": \"user\", \"content\": \"Reply with exactly: OK\"}],
-              \"max_tokens\": 10
-            }" --max-time 60)
-          echo "$RESPONSE" | python3 -c "
-          import sys, json
-          try:
-              d = json.load(sys.stdin)
-              if 'error' in d:
-                  print('API ERROR (expected if no credits):', d['error'].get('message','')[:200])
-              else:
-                  content = d['choices'][0]['message']['content']
-                  print('SUCCESS:', content[:100])
-          except Exception as e:
-              print('Parse error:', e)
-          "
-          echo "Done (non-fatal fallback test)"
+          RESPONSE=$(curl -s -X POST https://openrouter.ai/api/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $OPENROUTER_API_KEY" -d '{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":10}' --max-time 60)
+          echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print('ERROR:', d['error'].get('message','')[:200] if 'error' in d else 'SUCCESS: '+d['choices'][0]['message']['content'][:100])"
+          echo "Done (non-fatal)"
