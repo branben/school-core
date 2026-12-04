@@ -78,19 +78,24 @@ jobs:
             echo "Response: $(echo "$RESPONSE" | head -c 300)"
             echo ""
             if echo "$RESPONSE" | python3 -c "
-          import sys,json
-          try:
-              d=json.load(sys.stdin)
-              if 'error' in d:
-                  sys.exit(1)
-              c=d['choices'][0]['message']['content']
-              print('SUCCESS:', c[:200])
-              print('Model used:', d.get('model','unknown'))
-              print('Usage:', d.get('usage',{}))
-              sys.exit(0)
-          except Exception:
-              sys.exit(1)
-          " 2>/dev/null; then
+import sys,json
+try:
+    d=json.load(sys.stdin)
+    if 'error' in d:
+        print('ERR:', d['error'], file=sys.stderr)
+        sys.exit(1)
+    c=d['choices'][0]['message'].get('content')
+    print('CONTENT_REPR:', repr(c)[:200])
+    if not c:
+        sys.exit(1)
+    print('SUCCESS:', c[:200])
+    print('Model used:', d.get('model','unknown'))
+    print('Usage:', d.get('usage',{}))
+    sys.exit(0)
+except Exception as e:
+    print('EXC:', repr(e), file=sys.stderr)
+    sys.exit(1)
+" ; then
               SUCCESS=1
               echo "Chat completion succeeded with $MODEL"
               break
