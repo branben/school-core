@@ -299,6 +299,9 @@ class OmniRouteTransport:
         self.requested_model = model
         self.returned_model: str | None = None
         self.last_usage: dict[str, Any] | None = None
+        #: Tool usage tracking for the last complete_with_tools call.
+        self.last_tool_calls_made: int = 0
+        self.last_read_tools_used: bool = False
 
     def __repr__(self) -> str:
         return (
@@ -316,6 +319,8 @@ class OmniRouteTransport:
             "base_url": self.base_url,
             "credential": "[REDACTED]" if self._api_key else "unset",
             "usage": self.last_usage,
+            "tool_calls_made": self.last_tool_calls_made,
+            "read_tools_used": self.last_read_tools_used,
         })
 
     def _open(self, req: urllib.request.Request, timeout: float):
@@ -472,6 +477,13 @@ class OmniRouteTransport:
         messages: list[dict[str, Any]] = [
             {"role": "user", "content": prompt}]
 
+        # Reset tool usage tracking for this call.
+        self.last_tool_calls_made = 0
+        self.last_read_tools_used = False
+        # Track tool call history for repeated-failure detection.
+        _call_history: dict[str, int] = {}  # "name:args" -> count
+        _call_results: dict[str, str] = {}  # "name:args" -> last result
+
         for _turn in range(limit):
             body = build_tool_request(
                 operation="complete",
@@ -507,13 +519,45 @@ class OmniRouteTransport:
             if not isinstance(calls, list) or not calls:
                 raise TransportError(
                     "upstream asked for tools but sent none")
+            # Track tool usage for enforcement and metrics.
+            self.last_tool_calls_made += len(calls)
+            for c in calls:
+                fn = c.get("function", {}) if isinstance(c, dict) else {}
+                name = fn.get("name", "") if isinstance(fn, dict) else ""
+                if name in ("read_file", "search", "list_dir"):
+                    self.last_read_tools_used = True
             # The assistant turn that made the calls is part of the
             # conversation. Dropping it leaves the upstream looking at a
             # tool result answering a call it never made.
             messages.append({"role": "assistant", "tool_calls": calls})
             # `turn` validates first, then serves; a refused call comes back
             # as readable error CONTENT so the model can correct itself.
-            messages.extend(tools.as_messages(tools.turn(calls)))
+            tool_results = tools.turn(calls)
+            # Repeated-failure detection: track identical calls and their results.
+            for raw, result_msg in zip(calls, tool_results):
+                fn = raw.get("function", {}) if isinstance(raw, dict) else {}
+                name = fn.get("name", "") if isinstance(fn, dict) else ""
+                args_str = fn.get("arguments", "") if isinstance(fn, dict) else ""
+                key = f"{name}:{args_str}"
+                result_content = result_msg.get("content", "") if isinstance(result_msg, dict) else ""
+                if key in _call_history:
+                    _call_history[key] += 1
+                    # If same call produced same result, it's a repeat
+                    if _call_results.get(key) == result_content:
+                        if _call_history[key] >= 3:
+                            raise TransportError(
+                                f"repeated tool failure: {name} called "
+                                f"{_call_history[key]} times with same result"
+                            )
+                        # Inject hint into the tool result
+                        result_msg["content"] = (
+                            result_content + "\n\n[HINT: This call already "
+                            "failed. Try a different approach.]"
+                        )
+                else:
+                    _call_history[key] = 1
+                _call_results[key] = result_content
+            messages.extend(tools.as_messages(tool_results))
 
         raise TransportError(
             f"tool loop exceeded {limit} turns without a final answer")

@@ -159,12 +159,19 @@ class RouterExperience:
         os.replace(tmp, self.file_path)
 
     # ── Outcome recording ───────────────────────────────────────────────────
+    def _context_key(self, context: str, tool_augmented: bool = False) -> str:
+        """Build the storage key for a context, separating blind vs tool-augmented."""
+        if tool_augmented:
+            return f"{context}:ta"
+        return context
+
     def record_outcome(
         self,
         context: str,
         combo: str,
         success: bool,
         quality: float = 1.0,
+        tool_augmented: bool = False,
     ) -> None:
         """Record the outcome of routing *context* through *combo*.
 
@@ -175,12 +182,16 @@ class RouterExperience:
             success: Whether the call produced a usable result.
             quality: Outcome quality in [0, 1] (e.g. review score normalized,
                 or 1.0/0.0 for a binary pass/fail).
+            tool_augmented: Whether tools were available during this run.
+                Tracked separately so blind and tool-augmented experience
+                don't contaminate each other.
         """
         if combo not in self._candidate_set:
             # Unknown combo — ignore so stats stay aligned with candidates.
             return
         quality = max(0.0, min(1.0, float(quality)))
-        ctx_stats = self.stats.setdefault(context, {})
+        key = self._context_key(context, tool_augmented)
+        ctx_stats = self.stats.setdefault(key, {})
         stat = ctx_stats.get(combo, _ComboStat())
         stat.trials += 1
         stat.successes += 1 if success else 0
@@ -188,17 +199,52 @@ class RouterExperience:
         ctx_stats[combo] = stat
         self._save()
 
+    def invalidate(self, tool_augmented: bool = None) -> int:
+        """Invalidate experience records.
+
+        Args:
+            tool_augmented: If True, invalidate only tool-augmented records.
+                If False, invalidate only blind records.
+                If None, invalidate ALL records.
+
+        Returns the number of contexts invalidated.
+        """
+        to_remove = []
+        for key in list(self.stats.keys()):
+            is_ta = key.endswith(":ta")
+            if tool_augmented is None:
+                to_remove.append(key)
+            elif tool_augmented and is_ta:
+                to_remove.append(key)
+            elif not tool_augmented and not is_ta:
+                to_remove.append(key)
+        for key in to_remove:
+            del self.stats[key]
+        self._save()
+        return len(to_remove)
+
     # ── Selection ───────────────────────────────────────────────────────────
-    def select_combo(self, context: str, rng: random.Random = None) -> Optional[str]:
+    def select_combo(
+        self,
+        context: str,
+        rng: random.Random = None,
+        tool_augmented: bool = False,
+    ) -> Optional[str]:
         """Choose a combo for *context*.
 
         Returns the experience-best combo, or the static default when the
         context has no recorded experience yet. Falls back to the default
         resolver result even after experience if every candidate has zero
         trials (defensive).
+
+        Args:
+            tool_augmented: Whether tools are available. Uses separate
+                experience track so blind and tool-augmented data don't
+                contaminate each other.
         """
         rng = rng or random
-        ctx_stats = self.stats.get(context)
+        key = self._context_key(context, tool_augmented)
+        ctx_stats = self.stats.get(key)
 
         # Cold start: no experience for this context → static default.
         if not ctx_stats:
@@ -233,9 +279,10 @@ class RouterExperience:
         return best_combo
 
     # ── Introspection ────────────────────────────────────────────────────────
-    def summary(self, context: str) -> List[dict]:
+    def summary(self, context: str, tool_augmented: bool = False) -> List[dict]:
         """Return per-combo stats for *context*, sorted by value desc."""
-        ctx_stats = self.stats.get(context, {})
+        key = self._context_key(context, tool_augmented)
+        ctx_stats = self.stats.get(key, {})
         rows = []
         for combo in self.candidates:
             stat = ctx_stats.get(combo)

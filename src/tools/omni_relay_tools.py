@@ -57,11 +57,47 @@ class ToolError(Exception):
     """A tool call could not be served. Always reported back to the model."""
 
 
+#: Version of the tool definition set. Bump on breaking changes.
+TOOL_VERSION = "1.1.0"
+
+
+def probe_tools(root: Path | None = None) -> dict[str, bool]:
+    """Probe tool availability. Returns {tool_name: available}.
+
+    Used for graceful degradation when some tools are unavailable.
+    """
+    result = {}
+    # Core read tools are always available if root is set
+    if root is not None:
+        result["read_file"] = True
+        result["search"] = True
+        result["list_dir"] = True
+    else:
+        result["read_file"] = False
+        result["search"] = False
+        result["list_dir"] = False
+
+    # apply_patch needs git
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=str(root) if root else ".",
+            capture_output=True,
+            timeout=5,
+        )
+        result["apply_patch"] = r.returncode == 0
+    except Exception:
+        result["apply_patch"] = False
+
+    return result
+
 #: The advertised tool surface. This list IS the capability: anything not here
 #: cannot be called, regardless of what a model asks for.
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
+        "version": TOOL_VERSION,
         "function": {
             "name": "read_file",
             "description": "Read a UTF-8 text file from the repository.",
@@ -105,16 +141,110 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "apply_patch",
+            "description": "Apply a unified diff patch to the repository. Returns a structured result with success status, applied files, and any conflicts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "patch": {"type": "string",
+                              "description": "A unified diff (git diff format) to apply. Must use --- a/path and +++ b/path headers."},
+                },
+                "required": ["patch"],
+            },
+        },
+    },
 ]
 
 _ALLOWED = frozenset(d["function"]["name"] for d in TOOL_DEFINITIONS)
 
 #: Directories never walked by `search`. Keeps the tool inside source code and
 #: off dependency trees, virtualenvs, and VCS metadata.
-_SEARCH_SKIP = frozenset({
+_SEARCH_SKIP_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
     ".pytest_cache", "target", "dist", "build", ".index-gate", ".beads",
 })
+
+#: File-name patterns that are never read or searched. These are secrets,
+#: credentials, and other sensitive files that must not reach the model.
+_SECRET_FILE_PATTERNS = frozenset({
+    ".env", ".env.local", ".env.production", ".env.development",
+    ".env.test", ".env.staging",
+})
+
+#: File-name suffixes that indicate secrets or credentials.
+_SECRET_FILE_SUFFIXES = (
+    ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore",
+)
+
+#: File-name prefixes that indicate secrets or credentials.
+_SECRET_FILE_PREFIXES = (
+    "secrets.", "credentials.", "secret.", "credential.",
+)
+
+
+def _is_secret_file(name: str) -> bool:
+    """Check if a file name matches secret/credential patterns."""
+    low = name.lower()
+    if low in _SECRET_FILE_PATTERNS:
+        return True
+    if any(low.endswith(s) for s in _SECRET_FILE_SUFFIXES):
+        return True
+    if any(low.startswith(p) for p in _SECRET_FILE_PREFIXES):
+        return True
+    # .env.* pattern (e.g., .env.production.local)
+    if low.startswith(".env."):
+        return True
+    return False
+
+
+#: Regex patterns for redacting secrets in file content. Reused from
+#: omni_relay._SECRET_VALUE_PATTERNS to keep a single source of truth.
+import re as _re
+
+_SECRET_VALUE_PATTERNS = (
+    _re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
+    _re.compile(r"(?i)\b(?:bearer|api[_-]?key|token)\s*[:=]?\s*[A-Za-z0-9_\-]{12,}"),
+)
+
+
+def _redact_secrets(text: str) -> str:
+    """Redact credential-shaped substrings in text content."""
+    if not isinstance(text, str):
+        return text
+    out = text
+    for pattern in _SECRET_VALUE_PATTERNS:
+        out = pattern.sub("[REDACTED]", out)
+    return out
+
+
+def _is_binary(data: bytes) -> bool:
+    """Heuristic: check if bytes look like binary (not valid UTF-8 text)."""
+    try:
+        data.decode("utf-8")
+        return False
+    except (UnicodeDecodeError, AttributeError):
+        return True
+
+
+def _is_gitignored(root: Path, rel_path: str) -> bool:
+    """Check if a relative path is gitignored using git check-ignore."""
+    if root is None:
+        return False
+    try:
+        import subprocess
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", rel_path],
+            cwd=str(root),
+            capture_output=True,
+            timeout=5,
+        )
+        # git check-ignore returns 0 if the path IS ignored
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return False
 
 
 def build_tool_request(
@@ -158,19 +288,53 @@ class ToolRegistry:
     allowlist, fixed at construction.
     """
 
-    def __init__(self, root: str | os.PathLike[str] | None = None) -> None:
+    def __init__(
+        self,
+        root: str | os.PathLike[str] | None = None,
+        *,
+        read_only: bool = True,
+        available_tools: set[str] | None = None,
+    ) -> None:
         self._root: Path | None = (
             Path(root).resolve() if root is not None else None
         )
+        self._read_only = bool(read_only)
         self.read_calls = 0
+        # Graceful degradation: if specific tools are unavailable, exclude them.
+        self._available_tools = available_tools  # None = all available
+        # Per-tool call counters for rate limiting.
+        self._tool_call_counts: dict[str, int] = {}
+        # Per-tool limits (0 = unlimited).
+        self._tool_limits: dict[str, int] = {
+            "read_file": 20,
+            "search": 10,
+            "list_dir": 15,
+            "apply_patch": 5,
+        }
+        self._total_tool_limit: int = 50
 
     @property
     def names(self) -> tuple[str, ...]:
+        if self._read_only:
+            return tuple(sorted(_ALLOWED - {"apply_patch"}))
         return tuple(sorted(_ALLOWED))
 
     def definitions(self) -> list[dict[str, Any]]:
-        """A deep-enough copy for the request body."""
-        return json.loads(json.dumps(TOOL_DEFINITIONS))
+        """A deep-enough copy for the request body.
+
+        When read_only is True (the default for the relay), write tools like
+        apply_patch are excluded so the model cannot mutate the repository.
+        """
+        if self._read_only:
+            defs = [d for d in TOOL_DEFINITIONS
+                    if d["function"]["name"] != "apply_patch"]
+        else:
+            defs = TOOL_DEFINITIONS
+        # Graceful degradation: exclude unavailable tools.
+        if self._available_tools is not None:
+            defs = [d for d in defs
+                    if d["function"]["name"] in self._available_tools]
+        return json.loads(json.dumps(defs))
 
     # -- path handling ------------------------------------------------------
 
@@ -201,29 +365,45 @@ class ToolRegistry:
     # -- tools --------------------------------------------------------------
 
     def _read_file(self, args: dict[str, Any]) -> str:
-        target = self._resolve(args.get("path"))
+        raw_path = args.get("path")
+        if _is_secret_file(os.path.basename(str(raw_path))):
+            raise ToolError(
+                f"file is in the secret denylist: {raw_path}")
+        target = self._resolve(raw_path)
         if not target.is_file():
-            raise ToolError(f"not a readable file: {args.get('path')}")
+            raise ToolError(f"not a readable file: {raw_path}")
+        if self._root is not None:
+            try:
+                rel = str(target.relative_to(self._root))
+                if _is_gitignored(self._root, rel):
+                    raise ToolError(f"file is gitignored: {raw_path}")
+            except ValueError:
+                pass
         try:
-            with open(target, "r", encoding="utf-8", errors="replace") as fh:
-                data = fh.read(MAX_READ_BYTES + 1)
+            raw = target.read_bytes()
         except OSError as exc:
             raise ToolError(f"read failed: {type(exc).__name__}") from None
+        if _is_binary(raw):
+            raise ToolError(f"binary file, cannot read as text: {raw_path}")
         self.read_calls += 1
-        if len(data) > MAX_READ_BYTES:
-            return (
-                data[:MAX_READ_BYTES]
+        text = raw.decode("utf-8", errors="replace")
+        if len(text) > MAX_READ_BYTES:
+            text = (
+                text[:MAX_READ_BYTES]
                 + f"\n... [truncated at {MAX_READ_BYTES} bytes]"
             )
-        return data
+        return _redact_secrets(text)
 
     def _list_dir(self, args: dict[str, Any]) -> str:
         target = self._resolve(args.get("path"))
         if not target.is_dir():
             raise ToolError(f"not a directory: {args.get('path')}")
         try:
-            entries = sorted(p.name + ("/" if p.is_dir() else "")
-                             for p in target.iterdir())
+            entries = sorted(
+                p.name + ("/" if p.is_dir() else "")
+                for p in target.iterdir()
+                if not _is_secret_file(p.name)
+            )
         except OSError as exc:
             raise ToolError(f"list failed: {type(exc).__name__}") from None
         return "\n".join(entries[:MAX_LIST_ENTRIES])
@@ -235,26 +415,194 @@ class ToolRegistry:
         if self._root is None:
             raise ToolError("no repository root configured for tools")
         hits: list[str] = []
-        for dirpath, dirnames, filenames in os.walk(self._root):
-            dirnames[:] = [d for d in dirnames if d not in _SEARCH_SKIP]
-            for name in filenames:
+        # Use git ls-files when available (faster, respects .gitignore).
+        # Fall back to os.walk for non-git directories.
+        file_list = None
+        try:
+            import subprocess
+            result = subprocess.run(
+                ["git", "ls-files"],
+                cwd=str(self._root),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                file_list = result.stdout.strip().splitlines()
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            pass
+
+        if file_list is not None:
+            # Git-based file enumeration
+            for rel_path in file_list:
                 if len(hits) >= MAX_SEARCH_MATCHES:
                     break
-                fp = Path(dirpath) / name
+                name = os.path.basename(rel_path)
+                if _is_secret_file(name):
+                    continue
+                fp = self._root / rel_path
                 try:
+                    if not fp.is_file():
+                        continue
                     if fp.stat().st_size > MAX_READ_BYTES:
                         continue
-                    text = fp.read_text(encoding="utf-8", errors="replace")
+                    raw = fp.read_bytes()
+                    if _is_binary(raw):
+                        continue
+                    text = raw.decode("utf-8", errors="replace")
                 except OSError:
                     continue
-                if pattern in text:  # literal, never a regex
+                if pattern in text:
                     for i, line in enumerate(text.splitlines(), 1):
                         if pattern in line:
-                            rel = fp.relative_to(self._root)
-                            hits.append(f"{rel}:{i}: {line.strip()[:200]}")
+                            redacted_line = _redact_secrets(line.strip()[:200])
+                            hits.append(f"{rel_path}:{i}: {redacted_line}")
                             if len(hits) >= MAX_SEARCH_MATCHES:
                                 break
+        else:
+            # Fallback: os.walk
+            for dirpath, dirnames, filenames in os.walk(self._root):
+                dirnames[:] = [d for d in dirnames if d not in _SEARCH_SKIP_DIRS]
+                for name in filenames:
+                    if len(hits) >= MAX_SEARCH_MATCHES:
+                        break
+                    if _is_secret_file(name):
+                        continue
+                    fp = Path(dirpath) / name
+                    if self._root is not None:
+                        try:
+                            rel = str(fp.relative_to(self._root))
+                            if _is_gitignored(self._root, rel):
+                                continue
+                        except ValueError:
+                            pass
+                    try:
+                        if fp.stat().st_size > MAX_READ_BYTES:
+                            continue
+                        raw = fp.read_bytes()
+                        if _is_binary(raw):
+                            continue
+                        text = raw.decode("utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    if pattern in text:  # literal, never a regex
+                        for i, line in enumerate(text.splitlines(), 1):
+                            if pattern in line:
+                                rel = fp.relative_to(self._root)
+                                redacted_line = _redact_secrets(line.strip()[:200])
+                                hits.append(f"{rel}:{i}: {redacted_line}")
+                                if len(hits) >= MAX_SEARCH_MATCHES:
+                                    break
         return "\n".join(hits) if hits else "(no matches)"
+
+    def _apply_patch(self, args: dict[str, Any]) -> str:
+        """Apply a unified diff patch to the repository.
+
+        Returns a JSON string with structured result:
+        {success: bool, applied_files: [...], conflicts: [...], error: str|None}
+        """
+        import subprocess
+
+        patch_text = args.get("patch")
+        if not isinstance(patch_text, str) or not patch_text.strip():
+            raise ToolError("patch must be a non-empty string")
+        if self._root is None:
+            raise ToolError("no repository root configured for tools")
+
+        # Validate it looks like a unified diff
+        if "---" not in patch_text or "+++" not in patch_text:
+            return json.dumps({
+                "success": False,
+                "applied_files": [],
+                "conflicts": [],
+                "error": "patch does not look like a unified diff (missing --- / +++ headers)",
+                "retry_hint": "Emit a unified diff with --- a/path and +++ b/path headers.",
+            })
+
+        # Check for hunk headers
+        if "@@" not in patch_text:
+            return json.dumps({
+                "success": False,
+                "applied_files": [],
+                "conflicts": [],
+                "error": "patch has no hunk headers (@@ lines)",
+                "retry_hint": "Each change needs an @@ -old_start,old_count +new_start,new_count @@ header.",
+            })
+
+        # Write patch to a temp file
+        import tempfile
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".patch", delete=False, encoding="utf-8"
+        ) as fh:
+            fh.write(patch_text)
+            patch_path = fh.name
+
+        try:
+            # Try applying with git apply --check first (dry run)
+            check = subprocess.run(
+                ["git", "apply", "--check", patch_path],
+                cwd=str(self._root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if check.returncode != 0:
+                return json.dumps({
+                    "success": False,
+                    "applied_files": [],
+                    "conflicts": [],
+                    "error": check.stderr.strip() or "patch does not apply cleanly",
+                })
+
+            # Apply for real
+            apply = subprocess.run(
+                ["git", "apply", patch_path],
+                cwd=str(self._root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if apply.returncode != 0:
+                return json.dumps({
+                    "success": False,
+                    "applied_files": [],
+                    "conflicts": [],
+                    "error": apply.stderr.strip() or "apply failed",
+                })
+
+            # Extract applied file names from the diff headers
+            applied = []
+            for line in patch_text.splitlines():
+                if line.startswith("+++ b/"):
+                    f = line[6:].strip()
+                    if f and f != "/dev/null":
+                        applied.append(f)
+
+            return json.dumps({
+                "success": True,
+                "applied_files": applied,
+                "conflicts": [],
+                "error": None,
+            })
+        except subprocess.TimeoutExpired:
+            return json.dumps({
+                "success": False,
+                "applied_files": [],
+                "conflicts": [],
+                "error": "patch application timed out",
+            })
+        except FileNotFoundError:
+            return json.dumps({
+                "success": False,
+                "applied_files": [],
+                "conflicts": [],
+                "error": "git is not available",
+            })
+        finally:
+            try:
+                os.unlink(patch_path)
+            except OSError:
+                pass
 
     # -- dispatch -----------------------------------------------------------
 
@@ -264,10 +612,25 @@ class ToolRegistry:
             raise ToolError(f"tool not available: {name!r}")
         if not isinstance(args, dict):
             raise ToolError("tool arguments must be an object")
+
+        # Per-tool rate limiting.
+        total_calls = sum(self._tool_call_counts.values())
+        if total_calls >= self._total_tool_limit:
+            raise ToolError(
+                f"total tool call limit exceeded ({self._total_tool_limit})"
+            )
+        tool_limit = self._tool_limits.get(name, 0)
+        if tool_limit > 0 and self._tool_call_counts.get(name, 0) >= tool_limit:
+            raise ToolError(
+                f"tool '{name}' call limit exceeded ({tool_limit})"
+            )
+
+        self._tool_call_counts[name] = self._tool_call_counts.get(name, 0) + 1
         handler = {
             "read_file": self._read_file,
             "list_dir": self._list_dir,
             "search": self._search,
+            "apply_patch": self._apply_patch,
         }[name]
         return handler(args)
 
@@ -276,9 +639,15 @@ class ToolRegistry:
 
         A refused call yields an error CONTENT string, not an exception: the
         model must be able to see the refusal and correct itself.
+
+        Tool calls are served in parallel using a thread pool for I/O-bound
+        operations (file reads, git commands). Results are returned in the
+        same order as the input calls.
         """
-        out: list[dict[str, Any]] = []
-        for raw in tool_calls or []:
+        if not tool_calls:
+            return []
+
+        def _serve_one(raw: dict[str, Any]) -> dict[str, Any]:
             call_id = ""
             try:
                 call_id = raw.get("id", "") or ""
@@ -301,12 +670,18 @@ class ToolRegistry:
                 content = f"[tool error] {exc}"
             except Exception as exc:  # noqa: BLE001 — never kill the loop
                 content = f"[tool error] {type(exc).__name__}"
-            out.append({
+            return {
                 "role": "tool",
                 "tool_call_id": call_id,
                 "content": content,
-            })
-        return out
+            }
+
+        # Use ThreadPoolExecutor for parallel I/O-bound tool calls.
+        # Maintain input order in the output.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(len(tool_calls), 8)) as executor:
+            results = list(executor.map(_serve_one, tool_calls))
+        return results
 
     def as_messages(self, tool_messages: list[dict[str, Any]]
                     ) -> list[dict[str, Any]]:

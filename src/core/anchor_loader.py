@@ -1,7 +1,7 @@
 """Semantic Anchor Registry loader.
 
 Loads anchors from config/anchors.yaml and provides query functions for
-prompt_composer.py and other components.
+other components.
 
 Usage:
     from src.core.anchor_loader import AnchorRegistry
