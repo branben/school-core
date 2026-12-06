@@ -297,6 +297,8 @@ class TestCitationsResolve:
 
     def test_checklist_symbol_citations_name_their_symbols(self):
         text = DEFAULT_REVIEW_STANDARD_PATH.read_text(encoding="utf-8")
+        if not (OMNIROUTE_ROOT / "open-sse/mcp-server/server.ts").exists():
+            pytest.skip("OmniRoute checkout not present")
         checked, bad = _symbol_mismatches(text, OMNIROUTE_ROOT)
         assert checked >= 1, "no checklist citation was resolvable; the check is blind"
         # Known limit: a citation of a gate call (`server.ts:196`) names the gate, not the
