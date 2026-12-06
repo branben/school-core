@@ -98,6 +98,41 @@ def test_do_vault(tmp_path, capsys, monkeypatch):
     assert "CocoIndex" in capsys.readouterr().out
 
 
+def test_do_vault_unavailable_distinguished_from_unindexed(tmp_path, capsys, monkeypatch):
+    # ccc missing/timeout must NOT be reported as "not indexed — run ccc index".
+    monkeypatch.setattr(cli, "_check_vault_index", lambda: None)
+    cli.do_vault([])
+    out = capsys.readouterr().out
+    assert "unavailable" in out
+    assert "ccc index" not in out
+
+
+def test_check_vault_index_empty_query_not_content_search(tmp_path, monkeypatch):
+    # The probe is an existence check: an indexed vault with no "test" document
+    # must still count as indexed. It must search with an empty query, not "test".
+    calls = {}
+
+    class _R:
+        returncode = 0
+        stdout = "some indexed doc\n"
+
+    def _run(cmd, **kwargs):
+        calls["cmd"] = cmd
+        return _R()
+
+    monkeypatch.setattr(cli.subprocess, "run", _run)
+    assert cli._check_vault_index() is True
+    assert calls["cmd"][:3] == ["ccc", "search", ""]
+
+
+def test_check_vault_index_missing_cli_returns_none(tmp_path, monkeypatch):
+    def _run(*a, **k):
+        raise FileNotFoundError("ccc")
+
+    monkeypatch.setattr(cli.subprocess, "run", _run)
+    assert cli._check_vault_index() is None
+
+
 def test_do_engram_disabled(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(cli, "engram_available", lambda: False)
     cli.do_engram([])

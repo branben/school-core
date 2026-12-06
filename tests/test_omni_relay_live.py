@@ -4,8 +4,9 @@ Opt-in: skipped unless OMNIROUTE_API_KEY is set, so the hermetic suite stays
 hermetic. This is the test that proves the bridge actually works against a live
 upstream -- everything in test_omni_relay.py injects a fake response.
 
-Run with:
-    OMNIROUTE_API_KEY=... .venv/bin/python -m pytest tests/test_omni_relay_live.py -v
+Run with (the explicit `-m live` overrides the repo's default
+`-m "not live"`, so the tests are not silently deselected):
+    OMNIROUTE_API_KEY=*** .venv/bin/python -m pytest tests/test_omni_relay_live.py -v -m live
 """
 
 import os
