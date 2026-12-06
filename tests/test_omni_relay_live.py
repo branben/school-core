@@ -4,8 +4,9 @@ Opt-in: skipped unless OMNIROUTE_API_KEY is set, so the hermetic suite stays
 hermetic. This is the test that proves the bridge actually works against a live
 upstream -- everything in test_omni_relay.py injects a fake response.
 
-Run with:
-    OMNIROUTE_API_KEY=... .venv/bin/python -m pytest tests/test_omni_relay_live.py -v
+Run with (the explicit `-m live` overrides the repo's default
+`-m "not live"`, so the tests are not silently deselected):
+    OMNIROUTE_API_KEY=*** .venv/bin/python -m pytest tests/test_omni_relay_live.py -v -m live
 """
 
 import os
@@ -15,10 +16,13 @@ import pytest
 from src.tools.model_relay import ModelRelayBlocked, RelayPolicy, TaskScopedModelRelay
 from src.tools.omni_relay import OmniRouteTransport, TransportError, from_env
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("OMNIROUTE_API_KEY"),
-    reason="OMNIROUTE_API_KEY not set; live relay test skipped",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.environ.get("OMNIROUTE_API_KEY"),
+        reason="OMNIROUTE_API_KEY not set; live relay test skipped",
+    ),
+    pytest.mark.live,
+]
 
 #: Upstream messages that mean "the free-tier budget is spent", not "the code
 #: is broken". OpenRouter answers 402 for per-model credit exhaustion and 429
