@@ -102,7 +102,7 @@ def test_review_criteria():
 
 def test_run_record():
     """Run record captures phases."""
-    import tempfile, os
+    import os
     from src.crew.run_record import RunRecorder
 
     d = tempfile.mkdtemp()
@@ -149,7 +149,6 @@ def test_context_dedup():
 def test_test_framework_detection():
     """Test framework detection works."""
     from src.crew.test_framework import detect_test_framework
-    from pathlib import Path
 
     fw = detect_test_framework(Path("."))
     assert fw == "pytest"

@@ -23,7 +23,6 @@ Usage:
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -70,42 +69,42 @@ class RepairPrompt:
         """Render as a prompt string for the model."""
         parts = [
             f"## Repair Required (attempt {self.attempt_number}/{self.max_attempts})",
-            f"",
+            "",
             f"The previous implementation failed during the **{self.failed_phase}** phase.",
-            f"",
-            f"### Error",
-            f"```",
+            "",
+            "### Error",
+            "```",
             self.error_summary[:2000],
-            f"```",
+            "```",
         ]
         if self.failing_tests:
             parts.extend([
-                f"",
-                f"### Failing Tests",
+                "",
+                "### Failing Tests",
             ])
             for t in self.failing_tests[:10]:
                 parts.append(f"- {t}")
         if self.error_output:
             parts.extend([
-                f"",
-                f"### Full Error Output",
-                f"```",
+                "",
+                "### Full Error Output",
+                "```",
                 self.error_output[:3000],
-                f"```",
+                "```",
             ])
         if self.previous_diff:
             parts.extend([
-                f"",
-                f"### Previous Diff (for reference)",
-                f"```diff",
+                "",
+                "### Previous Diff (for reference)",
+                "```diff",
                 self.previous_diff[:3000],
-                f"```",
+                "```",
             ])
         parts.extend([
-            f"",
-            f"### Instructions",
-            f"Fix the issue described above. Read the relevant code first, then emit a corrected unified diff.",
-            f"Do not repeat the same approach if it failed. Try a different strategy.",
+            "",
+            "### Instructions",
+            "Fix the issue described above. Read the relevant code first, then emit a corrected unified diff.",
+            "Do not repeat the same approach if it failed. Try a different strategy.",
         ])
         return "\n".join(parts)
 

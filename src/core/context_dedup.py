@@ -7,8 +7,6 @@ snippets by relevance (length-normalized keyword overlap).
 
 from __future__ import annotations
 
-import re
-from typing import Optional
 
 
 def _normalize(text: str) -> str:

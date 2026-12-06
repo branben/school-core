@@ -12,7 +12,6 @@ The prompts are designed for free/small models that need explicit guidance.
 
 from __future__ import annotations
 
-from typing import Optional
 
 
 # ── Phase: Prime ──────────────────────────────────────────────────────────────

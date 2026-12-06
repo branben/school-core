@@ -7,9 +7,7 @@ returns the appropriate command to run tests.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-from typing import Optional
 
 
 def detect_test_framework(root: Path | str) -> str:

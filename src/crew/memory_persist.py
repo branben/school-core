@@ -8,9 +8,8 @@ to git or cached via GitHub Actions cache.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 
 DEFAULT_MEMORY_FILE = Path("data/memory_state.json")
