@@ -276,7 +276,7 @@ Real cases caught by this rule:
 - OmniRoute PR #15983: v2's `isMcpV2Enabled()` read only `process.env` while the
   flag was registered as DB-overridable; the dashboard toggle had no effect.
 - OmniRoute PR #15983: v2's `withScopeEnforcement` passed only `{ authInfo, sessionId }`
-  to `resolveCallerScopeContext`, while v1 (`open-sse/mcp-server/server.ts:180`; its gate is checked at `open-sse/mcp-server/server.ts:190` by `isMcpScopeEnforcementEnabled()`)
+  to `resolveCallerScopeContext`, while v1 (`open-sse/mcp-server/server.ts:186`; its gate is checked at `open-sse/mcp-server/server.ts:196` by `isMcpScopeEnforcementEnabled()`)
   passes the full `extra` including `_meta`. The divergence was not in the doc diff;
   it was found only by reading v1's source line by line.
 

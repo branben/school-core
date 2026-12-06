@@ -216,21 +216,11 @@ def _check_vault_index() -> bool:
 
 def do_vault(args: list):
     """Show vault context indexing status."""
-    try:
-        result = subprocess.run(
-            ["ccc", "search", "", "--limit", "1"],
-            capture_output=True, timeout=10, check=False, text=True,
-            cwd=str(DEFAULT_VAULT),
-        )
-    except FileNotFoundError:
-        print("  CocoIndex CLI (ccc) not found in PATH")
-        return
-
-    indexed = result.returncode == 0 and bool(result.stdout.strip())
+    indexed = _check_vault_index()
     if indexed:
-        print(f"  Vault: {DEFAULT_VAULT} (indexed and searchable)")
+        print(f"  CocoIndex vault: {DEFAULT_VAULT} (indexed and searchable)")
     else:
-        print(f"  Vault: {DEFAULT_VAULT} (not indexed — run `ccc index`)")
+        print(f"  CocoIndex vault: {DEFAULT_VAULT} (not indexed — run `ccc index`)")
     print(f"  Context injection: {'on' if indexed else 'off'}")
 
 

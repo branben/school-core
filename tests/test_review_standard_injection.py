@@ -299,10 +299,10 @@ class TestCitationsResolve:
         text = DEFAULT_REVIEW_STANDARD_PATH.read_text(encoding="utf-8")
         checked, bad = _symbol_mismatches(text, OMNIROUTE_ROOT)
         assert checked >= 1, "no checklist citation was resolvable; the check is blind"
-        # Known limit: a citation of a gate call (`server.ts:190`) names the gate, not the
+        # Known limit: a citation of a gate call (`server.ts:196`) names the gate, not the
         # bullet's function symbols, so the symbol check cannot verify it. Its existence
         # is still checked by test_checklist_citations_resolve_to_named_symbols.
-        bad = [b for b in bad if "server.ts:190" not in b]
+        bad = [b for b in bad if "server.ts:196" not in b]
         assert not bad, "\n".join(bad)
 
     def test_v1_scope_enforcement_citation_is_correct(self):
@@ -311,11 +311,11 @@ class TestCitationsResolve:
         if not src.exists():
             pytest.skip("OmniRoute checkout not present")
         lines = src.read_text(encoding="utf-8").splitlines()
-        assert "function withScopeEnforcement(" in lines[179], (
-            "server.ts:180 no longer names withScopeEnforcement"
+        assert "function withScopeEnforcement(" in lines[185], (
+            "server.ts:186 no longer names withScopeEnforcement"
         )
-        assert "isMcpScopeEnforcementEnabled" in lines[189], (
-            "server.ts:190 no longer names the scope-enforcement gate"
+        assert "isMcpScopeEnforcementEnabled" in lines[195], (
+            "server.ts:196 no longer names the scope-enforcement gate"
         )
 
 

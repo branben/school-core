@@ -15,10 +15,13 @@ import pytest
 from src.tools.model_relay import ModelRelayBlocked, RelayPolicy, TaskScopedModelRelay
 from src.tools.omni_relay import OmniRouteTransport, TransportError, from_env
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("OMNIROUTE_API_KEY"),
-    reason="OMNIROUTE_API_KEY not set; live relay test skipped",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.environ.get("OMNIROUTE_API_KEY"),
+        reason="OMNIROUTE_API_KEY not set; live relay test skipped",
+    ),
+    pytest.mark.live,
+]
 
 #: Upstream messages that mean "the free-tier budget is spent", not "the code
 #: is broken". OpenRouter answers 402 for per-model credit exhaustion and 429
