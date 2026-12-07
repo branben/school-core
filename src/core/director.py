@@ -1133,54 +1133,75 @@ def _anchor_context(role: str, domains: list[str] = None) -> Optional[str]:
 
 
 
+#: Role -> pipeline phase for the efficiency layer. Only roles whose work is
+#: NOT "implement the change" are overridden; everything else (coder, executor,
+#: browser, generic/agy/a2a roles) keeps the ``implement`` default. A searcher
+#: must not get the write path / apply_patch, and a reviewer must get the
+#: review prompt -- both were previously forced to ``implement``.
+_ROLE_PHASE = {
+    "searcher": "prime",
+    "reviewer": "review",
+}
+_DEFAULT_STUDENT_PHASE = "implement"
+
+
+def _resolve_student_phase(role: str) -> str:
+    return _ROLE_PHASE.get(role, _DEFAULT_STUDENT_PHASE)
+
+
 def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
-                          call_model_fn=None, run_recorder=None, root=None):
+                          call_model_fn=None, run_recorder=None, root=None,
+                          phase=None, budget=None):
     """Run the student model call through the efficiency layer.
 
     Activates the crew efficiency modules (phase prompts, tool filtering,
     budget envelope, retry loop, run recording) around the student model call
-    so they take effect in production runs, not just in tests. Degrades
-    gracefully when ``call_model_fn`` is a test stub that does not accept the
-    extra keyword arguments.
+    so they take effect in production runs, not just in tests. The phase is
+    derived from ``role`` (or passed in); it is NOT hardcoded to
+    ``implement``. The budget is shared across calls in a run and actually
+    enforces (charge raises BudgetExhausted on overrun; it is never swallowed).
+    Degrades gracefully when ``call_model_fn`` is a test stub that does not
+    accept the extra keyword arguments.
     """
     import inspect
     if call_model_fn is None:
         call_model_fn = call_model
 
-    # 1. Inject the implement-phase system prompt.
-    try:
-        from src.crew.phase_prompts import get_phase_prompt
-        phase_prompt = get_phase_prompt("implement")
-        if phase_prompt:
-            system_prompt = (phase_prompt + "\n\n" + (system_prompt or "")).strip()
-    except Exception:
-        pass
+    if phase is None:
+        phase = _resolve_student_phase(role)
 
-    # 2. Budget envelope (best-effort).
-    budget = None
-    try:
-        from src.crew.budget_envelope import BudgetEnvelope
+    # The budget is owned by the run (run_task passes one in) so usage
+    # accumulates across calls; when absent we create one so direct callers
+    # still get enforcement rather than a silent no-op.
+    from src.crew.budget_envelope import BudgetEnvelope
+    if budget is None:
         budget = BudgetEnvelope()
-        try:
-            if not budget.check_budget("implement", 1000):
-                raise RuntimeError("implement phase budget exhausted")
-        except Exception:
-            budget = None
-    except Exception:
-        budget = None
 
-    # 3. Retry loop wraps the call so transient transport failures retry.
-    try:
-        from src.crew.retry_loop import RetryLoop
-        retry = RetryLoop(max_retries=2)
-    except Exception:
-        retry = None
+    # The retry loop actually retries; run_phase would execute exactly once.
+    from src.crew.retry_loop import RetryLoop
+    retry = RetryLoop(max_retries=2)
 
     accepts = set()
     try:
         accepts = set(inspect.signature(call_model_fn).parameters)
     except (TypeError, ValueError):
         accepts = set()
+    accepts_phase = "phase" in accepts
+
+    # The real call_model owns phase wiring (it injects the phase prompt,
+    # filters the tool subset, and sets read_only=(phase != "implement")). So
+    # when the callable accepts ``phase`` we defer to it and do NOT prepend a
+    # prompt here -- that would inject it twice and, worse, with the wrong
+    # phase. Only fall back to injecting here when the callable cannot take
+    # ``phase`` (test stubs), using the resolved phase.
+    if not accepts_phase:
+        try:
+            from src.crew.phase_prompts import get_phase_prompt
+            phase_prompt = get_phase_prompt(phase)
+            if phase_prompt:
+                system_prompt = (phase_prompt + "\n\n" + (system_prompt or "")).strip()
+        except Exception:
+            pass
 
     def _phase_fn():
         kwargs = {}
@@ -1188,31 +1209,31 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
             kwargs["system_prompt"] = system_prompt
         if "timeout" in accepts:
             kwargs["timeout"] = timeout
-        if "phase" in accepts:
-            kwargs["phase"] = "implement"
+        if accepts_phase:
+            kwargs["phase"] = phase
         if "root" in accepts:
             kwargs["root"] = root
-        out = call_model_fn(role, prompt, **kwargs)
-        if budget is not None:
-            try:
-                budget.charge("implement", max(1, len(str(out)) // 4))
-            except Exception:
-                pass
-        return out
+        return call_model_fn(role, prompt, **kwargs)
 
     if retry is not None:
-        result = retry.run_phase("implement", _phase_fn)
+        result = retry.run_with_retry(phase, _phase_fn)
         if not getattr(result, "success", True):
-            raise RuntimeError(getattr(result, "error", "") or "implement phase failed")
+            raise RuntimeError(getattr(result, "error", "") or f"{phase} phase failed")
         output = getattr(result, "output", None)
     else:
         output = _phase_fn()
+
+    # Charge the successful output after the retry loop. Budget-exhaustion
+    # here is fatal and must not be retried (it is not transient); it
+    # propagates rather than being swallowed.
+    if output is not None:
+        budget.charge(phase, max(1, len(str(output)) // 4))
 
     # 4. Record the phase for observability.
     if run_recorder is not None:
         try:
             run_recorder.record_phase(
-                "implement", success=True,
+                phase, success=True,
                 tokens_out=max(1, len(str(output)) // 4) if output is not None else 0,
             )
         except Exception:
@@ -1599,12 +1620,16 @@ def run_task(
             if provided_student_output is not None:
                 response = provided_student_output
             else:
+                # One budget per run, shared by every student-model call in
+                # this run so usage accumulates and is actually enforced.
+                from src.crew.budget_envelope import BudgetEnvelope
+                budget = BudgetEnvelope()
                 if pipeline_metrics is not None:
                     with pipeline_metrics.stage("student_model"):
                         response = _execute_student_model(
                             role, prompt, system_prompt=system_prompt,
                             call_model_fn=call_model, run_recorder=_run_recorder,
-                            root=repo_path,
+                            root=repo_path, budget=budget,
                         )
                     pipeline_metrics.record_model(
                         role,
@@ -1615,7 +1640,7 @@ def run_task(
                     response = _execute_student_model(
                         role, prompt, system_prompt=system_prompt,
                         call_model_fn=call_model, run_recorder=_run_recorder,
-                        root=repo_path,
+                        root=repo_path, budget=budget,
                     )
             # Fix code block language tags based on file path comments.
             # The student model often puts Rust/Go/TS code in a ```python block.
