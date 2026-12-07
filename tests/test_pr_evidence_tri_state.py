@@ -116,7 +116,7 @@ class TestOuterLoopConclusions:
     """``gh`` reports queued runs with ``conclusion: null`` + a status."""
 
     def _conclusions(self, monkeypatch, **run):
-        monkeypatch.setattr(pr_evidence, "_gh", lambda *a: _runs(run))
+        monkeypatch.setattr(pr_evidence, "_gh", lambda *a, **kw: _runs(run))
         return pr_evidence.outer_loop("abc1234")
 
     def test_in_progress_is_pending_not_failure(self, monkeypatch):
@@ -176,7 +176,7 @@ class TestMainExitCode:
 
     def _run_main(self, monkeypatch, report):
         monkeypatch.setattr(
-            pr_evidence, "build_report", lambda pr: (report, "abc1234", "b")
+            pr_evidence, "build_report", lambda pr, **kw: (report, "abc1234", "b")
         )
         monkeypatch.setattr(sys, "argv", ["pr_evidence.py", "161"])
         return pr_evidence.main()

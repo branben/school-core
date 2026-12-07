@@ -1,5 +1,6 @@
 import shlex
 import sys
+from typing import Optional
 from src.core.routing import route_task
 from src.core.scoring import ScoreStore, GATES
 from src.core.director import run_task, evaluate_and_update, available_combos, run_staff, staff_list, sleep, wake, _active_sessions
@@ -201,36 +202,38 @@ def do_run(store: ScoreStore, args: list):
                 print(f"  🏅 Crossed gate '{crossed}' (≥{GATES[crossed]})")
 
 
-def _check_vault_index() -> bool:
-    """Quick check if CocoIndex has an active vault index."""
-    try:
-        result = subprocess.run(
-            ["ccc", "search", "test", "--limit", "1"],
-            capture_output=True, timeout=10, check=False, text=True,
-            cwd=str(DEFAULT_VAULT),
-        )
-        return result.returncode == 0 and bool(result.stdout.strip())
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
+def _check_vault_index() -> Optional[bool]:
+    """Quick check if CocoIndex has an active vault index.
 
+    Returns True if the vault is indexed and searchable, False if the vault
+    exists but is not indexed, and None if the check could not be performed
+    (ccc missing from PATH or timing out) — which is not the same as unindexed.
 
-def do_vault(args: list):
-    """Show vault context indexing status."""
+    Uses an empty query so it proves the index is alive without depending on
+    any particular document existing.
+    """
     try:
         result = subprocess.run(
             ["ccc", "search", "", "--limit", "1"],
             capture_output=True, timeout=10, check=False, text=True,
             cwd=str(DEFAULT_VAULT),
         )
-    except FileNotFoundError:
-        print("  CocoIndex CLI (ccc) not found in PATH")
-        return
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return result.returncode == 0 and bool(result.stdout.strip())
 
-    indexed = result.returncode == 0 and bool(result.stdout.strip())
+
+def do_vault(args: list):
+    """Show vault context indexing status."""
+    indexed = _check_vault_index()
+    if indexed is None:
+        print(f"  CocoIndex vault: {DEFAULT_VAULT} (ccc unavailable — cannot verify index)")
+        print("  Context injection: off")
+        return
     if indexed:
-        print(f"  Vault: {DEFAULT_VAULT} (indexed and searchable)")
+        print(f"  CocoIndex vault: {DEFAULT_VAULT} (indexed and searchable)")
     else:
-        print(f"  Vault: {DEFAULT_VAULT} (not indexed — run `ccc index`)")
+        print(f"  CocoIndex vault: {DEFAULT_VAULT} (not indexed — run `ccc index`)")
     print(f"  Context injection: {'on' if indexed else 'off'}")
 
 
@@ -298,7 +301,9 @@ def repl():
     if engram_available():
         print("  Engram: connected")
     vault_ok = _check_vault_index()
-    if vault_ok:
+    if vault_ok is None:
+        print(f"  Vault: {DEFAULT_VAULT} (unavailable — cannot verify index)")
+    elif vault_ok:
         print(f"  Vault: {DEFAULT_VAULT} (indexed)")
     else:
         print(f"  Vault: {DEFAULT_VAULT} (not indexed)")

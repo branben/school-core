@@ -47,12 +47,14 @@ class TestHelpers:
     def test_test_for_source_short_path(self):
         assert check_tdd._test_for_source("src.py") == ""
 
-    def test_changed_files_returns_list(self, tmp_path):
+    def test_changed_files_returns_list(self, tmp_path, monkeypatch):
         repo = _git_repo(tmp_path)
         (repo / "src" / "new.py").mkdir(parents=True)
         (repo / "src" / "new.py" / "mod.py").write_text("x\n")
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
-        subprocess.run(["git", "commit", "-qm", "add"], cwd=repo, check=True)
+        # Stage (not commit) so it shows in `git diff HEAD`, which is what
+        # _changed_files reads. Committed files are in HEAD and would vanish.
+        monkeypatch.chdir(repo)
         files = check_tdd._changed_files()
         assert "src/new.py/mod.py" in files
 

@@ -27,7 +27,7 @@ evidence. The merge gate is `required_status_checks` (review-gate + pytest
 Each item must be verifiable by a command/output. Examples:
 - [ ] `pnpm test --filter mcp` passes
 - [ ] `curl ...` returns expected shape
-- [ ] parity against v1/open-sse/mcp-server/server.ts:190 checked (file:line)
+- [ ] parity against v1/open-sse/mcp-server/server.ts:196 checked (file:line)
 -->
 - <!-- item 1 -->
 - <!-- item 2 -->
