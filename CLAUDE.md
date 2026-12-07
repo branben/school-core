@@ -100,3 +100,50 @@ When you work with a dependency, read its actual code there instead of
 guessing from memory. The entries are symlinks: use `rg --follow` or
 `fd -L` when you search them.
 <!-- envit:end -->
+
+## Skills & Tools — Healthier Patterns for Future Agents
+
+### Agent skills to invoke (not optional decoration)
+
+When performing work in this repo, future agents MUST invoke the relevant skill
+before writing code. Skills encode discipline that prevents recurring mistakes.
+
+| Work type | Skill to invoke first |
+|---|---|
+| Implementing any logic or fix | `test-driven-development` |
+| Deleting dead code or migrating | `deprecation-and-migration` |
+| Security-sensitive changes (auth, secrets, input) | `security-and-hardening` |
+| Code review before merge | `code-review-and-quality` |
+| New features or significant changes | `spec-driven-development` |
+| Multi-file changes | `incremental-implementation` |
+| Debugging failures | `debugging-and-error-recovery` |
+| Updating docs or ADRs | `documentation-and-adrs` |
+| Performance work | `performance-optimization` |
+| API/interface changes | `api-and-interface-design` |
+| Refactoring for clarity | `code-simplification` |
+
+If a skill is available and relevant, invoke it. Do not skip it because "the change is small."
+
+### Underutilized tools (wire or delete — no orphans)
+
+| Tool | Status | Action needed |
+|---|---|---|
+| `src/tools/principal_doubt.py` | Orphaned (tests only) | Wire into teacher/review flow or delete |
+| `src/tools/school_grader.py` | Orphaned (tests only) | Wire into pipeline or delete |
+| `src/tools/school_scheduler.py` | Orphaned (feeds school_grader only) | Wire or delete (with school_grader) |
+| `src/tools/merge_coordinator.py` | Orphaned (tests only) | Wire into PR/merge flow or delete |
+| `src/tools/worktree_gc.py` | Orphaned (tests only) | Wire into worktree lifecycle or delete |
+| `src/tools/prompt_composer.py` | Dead (0 production importers) | Delete module + tests (Workstream C) |
+| `src/tools/mcp_server.py` | Not deployed | Register in `~/.hermes/config.yaml` before modernizing |
+
+### Healthier patterns
+
+1. **No orphaned tools.** Wire or delete. No third option.
+2. **No dead imports in tests.** Remove imports for modules scheduled for deletion.
+3. **Env-only secrets.** Read from environment; never hardcode with env fallback.
+4. **Verify gate must stay enabled.** `REVIEW_RUN_VERIFY_GATE` defaults to "1".
+5. **Triage before coding.** Run `bd ready` and check for existing issues.
+6. **Small, verifiable commits.** Minimum files; run tests after every change.
+7. **Deploy before modernizing.** Register and verify before improving.
+
+See `docs/school-core-audit-plan.md` for the full task list with skill annotations.

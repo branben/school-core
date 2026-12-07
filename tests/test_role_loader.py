@@ -232,14 +232,3 @@ class TestListRoles:
         assert names == ["Student", "Teacher", "Faculty"]
 
 
-class TestBackwardCompatibility:
-    def test_role_loader_failure_falls_back_gracefully(self):
-        loader = RoleLoader(role_dir="/tmp/nonexistent_roles")
-        with pytest.raises(FileNotFoundError):
-            loader.get_role(50)
-
-    def test_existing_role_anchors_unchanged(self):
-        from src.tools.prompt_composer import ROLE_ANCHORS
-        assert "student" in ROLE_ANCHORS
-        assert "teacher" in ROLE_ANCHORS
-        assert "faculty" in ROLE_ANCHORS

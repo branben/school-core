@@ -6,6 +6,12 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
+# Re-export PhaseOrchestrator for callers that expect it in executor.
+try:
+    from src.crew.phase_orchestrator import PhaseOrchestrator  # noqa: F401
+except Exception:  # pragma: no cover
+    PhaseOrchestrator = None  # type: ignore
+
 OMNIROUTE_BASE = "http://localhost:20128/v1"
 A2A_BASE = "http://localhost:20128/a2a"
 # Env-only credential. There is deliberately NO baked-in fallback: a default
@@ -24,12 +30,34 @@ COMBO_MAP = {
     "agy/gemini-3.5-flash-high": "agy/gemini-3.5-flash-high",
     "agy/claude-sonnet-4-6": "agy/claude-sonnet-4-6",
     "mistral/mistral-small-latest": "mistral/mistral-small-latest",
-    "auto/best-free": "auto/best-free",
     "coder": "mistral/codestral-latest",
     # A2A fallback (agent-to-agent protocol)
     "openhands": "a2a/antigravity",
     "a2a-agent": "a2a/antigravity",
 }
+
+def filter_healthy_combos(combos: list[str]) -> list[str]:
+    """Filter out combos known to be retired/unhealthy.
+
+    Checks the fleet ledger for retired models and removes them.
+    Falls back to returning all combos if the ledger is unavailable.
+    """
+    try:
+        ledger_path = os.path.expanduser("~/.hermes/fleet/model-probe.json")
+        if not os.path.exists(ledger_path):
+            return combos
+        with open(ledger_path, encoding="utf-8") as fh:
+            ledger = json.load(fh)
+        healthy = []
+        for combo in combos:
+            entry = ledger.get(combo, {})
+            if entry.get("verdict") == "retired":
+                continue
+            healthy.append(combo)
+        return healthy if healthy else combos
+    except Exception:
+        return combos
+
 
 # LoRA adapter keys are dynamically resolved at call_model time.
 # When agent_name starts with "lora-", the suffix is the domain
@@ -56,6 +84,7 @@ elif _ROUTER_PATH is None:
 
 _ROUTER = None
 _LAST_SELECTED_COMBO: dict = {}  # agent_name -> combo actually used (per call)
+_LAST_TOOL_AUGMENTED: dict = {}  # agent_name -> whether tools were available
 
 
 def _get_router():
@@ -73,30 +102,56 @@ def _get_router():
     return _ROUTER
 
 
-def select_combo(agent_name: str) -> str:
+def select_combo(agent_name: str, tool_augmented: bool = False) -> str:
     """ACRouter entry point: pick the combo for *agent_name*.
 
     Falls back to the static COMBO_MAP when there is no experience for the
     role yet. Remembers the chosen combo so the outcome can be recorded
     against the exact combo that was used.
+
+    Args:
+        tool_augmented: Whether tools are available in this run. Uses a
+            separate experience track so blind and tool-augmented data
+            don't contaminate each other.
     """
-    combo = _get_router().select_combo(agent_name)
+    combo = _get_router().select_combo(agent_name, tool_augmented=tool_augmented)
     _LAST_SELECTED_COMBO[agent_name] = combo
+    # Track whether this selection was tool-augmented for outcome recording.
+    _LAST_TOOL_AUGMENTED[agent_name] = tool_augmented
     return combo
 
 
+def invalidate_router_experience(tool_augmented: Optional[bool] = None) -> int:
+    """Invalidate ACRouter experience records.
+
+    Call this when tools are first wired to clear stale blind-run experience.
+    Returns the number of contexts invalidated.
+    """
+    return _get_router().invalidate(tool_augmented=tool_augmented)
+
+
 def record_routing_outcome(
-    agent_name: str, success: bool, quality: float = 1.0
+    agent_name: str, success: bool, quality: float = 1.0,
+    tool_augmented: Optional[bool] = None,
 ) -> None:
     """Record the outcome of routing *agent_name* (used by the director).
 
     Records against the combo that select_combo() last chose for this agent.
     Quality is in [0, 1] (e.g. normalized review score).
+
+    Args:
+        tool_augmented: Whether tools were available. If None, uses the
+            value from the last select_combo call for this agent.
     """
     combo = _LAST_SELECTED_COMBO.get(agent_name) or COMBO_MAP.get(agent_name)
     if combo is None:
         return
-    _get_router().record_outcome(agent_name, combo, success=success, quality=quality)
+    if tool_augmented is None:
+        tool_augmented = _LAST_TOOL_AUGMENTED.get(agent_name, False)
+    _get_router().record_outcome(
+        agent_name, combo, success=success, quality=quality,
+        tool_augmented=tool_augmented,
+    )
 
 
 def _resolve_lora_adapter(agent_name: str) -> Optional[str]:
@@ -152,7 +207,7 @@ def _resolve_api_key() -> str:
 A2A = "a2a"
 
 
-def _omniroute_call(combo: str, messages: list, timeout: int) -> dict:
+def _omniroute_call(combo: str, messages: list, timeout: int, tools=None) -> dict:
     body = {
         "model": combo,
         "messages": messages,
@@ -160,6 +215,16 @@ def _omniroute_call(combo: str, messages: list, timeout: int) -> dict:
         "max_tokens": 4096,
         "stream": False,
     }
+    if tools is not None:
+        if hasattr(tools, "definitions"):
+            try:
+                tools = tools.definitions()
+                if callable(tools):
+                    tools = tools()
+            except Exception:
+                pass
+        if isinstance(tools, (list, tuple)):
+            body["tools"] = list(tools)
     req = urllib.request.Request(
         f"{OMNIROUTE_BASE}/chat/completions",
         data=json.dumps(body).encode(),
@@ -356,6 +421,12 @@ def call_model(
     prompt: str,
     system_prompt: Optional[str] = None,
     timeout: Optional[int] = None,
+    phase: Optional[str] = None,
+    transport=None,
+    tools=None,
+    root=None,
+    task_description: Optional[str] = None,
+    extra_context: Optional[str] = None,
 ) -> str:
     # Resolve LoRA adapter: if agent_name is "lora-{domain}", prepend
     # an adapter activation prefix to the system prompt and call the
@@ -373,10 +444,73 @@ def call_model(
             system_prompt = adapter_prefix
         agent_name = "coder"  # Use base model for actual inference
 
+    # Phase wiring: when a phase is provided, inject the phase system prompt
+    # and resolve the tool subset for that phase.
+    phase_tools = None
+    phase_system_text = None
+    if phase:
+        try:
+            from src.crew.phase_prompts import (
+                get_phase_prompt, filter_tools_for_phase,
+                build_phase_system_prompt,
+            )
+            phase_prompt = get_phase_prompt(phase)
+            if task_description or extra_context:
+                phase_prompt = build_phase_system_prompt(
+                    phase, task_description=task_description or "",
+                    extra_context=extra_context or "",
+                ) or phase_prompt
+            if phase_prompt:
+                phase_system_text = phase_prompt
+                if system_prompt:
+                    system_prompt = phase_prompt + "\n\n" + system_prompt
+                else:
+                    system_prompt = phase_prompt
+        except Exception:
+            pass
+
+        # Resolve tool schemas.
+        if tools is None:
+            if root is not None:
+                try:
+                    from src.tools.omni_relay_tools import ToolRegistry
+                    reg = ToolRegistry(root=root, read_only=(phase != "implement"))
+                    tools = reg.definitions()
+                    if callable(tools):
+                        tools = tools()
+                except Exception:
+                    tools = None
+            else:
+                try:
+                    from src.tools.omni_relay_tools import TOOL_DEFINITIONS
+                    tools = [t for t in TOOL_DEFINITIONS]
+                except Exception:
+                    tools = None
+        if isinstance(tools, (list, tuple)):
+            try:
+                from src.crew.phase_prompts import filter_tools_for_phase
+                phase_tools = filter_tools_for_phase(list(tools), phase)
+            except Exception:
+                phase_tools = list(tools)
+        elif hasattr(tools, "definitions"):
+            try:
+                from src.crew.phase_prompts import filter_tools_for_phase
+                defs = tools.definitions()
+                if callable(defs):
+                    defs = defs()
+                phase_tools = filter_tools_for_phase(list(defs), phase)
+            except Exception:
+                try:
+                    phase_tools = tools
+                except Exception:
+                    phase_tools = None
+        else:
+            phase_tools = tools
+
     # ACRouter: pick the combo through the outcome-feedback router (falls
     # back to the static COMBO_MAP on cold start). The chosen combo is
     # remembered so the director can record the outcome later.
-    combo = select_combo(agent_name)
+    combo = select_combo(agent_name, tool_augmented=bool(phase and phase_tools))
     if not combo:
         raise ExecutorError(f"Unknown agent '{agent_name}' — no combo mapped")
 
@@ -395,8 +529,76 @@ def call_model(
             system_prompt=system_prompt,
             timeout=timeout or 120,
         )
-    else:
-        result = _omniroute_call(combo, messages, timeout or CLOUD_TIMEOUT)
+
+    # Phase transport path: use complete_with_tools when a transport is given
+    # (or can be constructed) so tools are actually served.
+    if phase:
+        t = transport
+        if t is None:
+            # Try to construct from env; fall back to _omniroute_call on failure.
+            try:
+                from src.tools.omni_relay import OmniRouteTransport
+                t = OmniRouteTransport.from_env()
+            except Exception:
+                t = None
+        if t is not None:
+            try:
+                # Build a registry-like object for turn() support.
+                reg = None
+                if hasattr(phase_tools, "definitions"):
+                    reg = phase_tools
+                elif isinstance(phase_tools, (list, tuple)):
+                    # Wrap list into a minimal registry using ToolRegistry if root given
+                    if root is not None:
+                        try:
+                            from src.tools.omni_relay_tools import ToolRegistry
+                            base = ToolRegistry(root=root, read_only=(phase != "implement"))
+                            # filter definitions
+                            allowed = {d.get("function", {}).get("name") for d in phase_tools}
+                            class _Filtered:
+                                def definitions(self):
+                                    return [d for d in base.definitions()
+                                            if d.get("function", {}).get("name") in allowed]
+                                def turn(self, calls):
+                                    return base.turn(calls)
+                                def as_messages(self, results):
+                                    return base.as_messages(results)
+                            reg = _Filtered()
+                        except Exception:
+                            reg = None
+                    else:
+                        # Wrap list in a lightweight object (no turn support)
+                        class _ListTools:
+                            def __init__(self, defs):
+                                self._defs = defs
+                            def definitions(self):
+                                return list(self._defs)
+                            def turn(self, calls):
+                                return []
+                            def as_messages(self, results):
+                                return results if isinstance(results, list) else []
+                        reg = _ListTools(phase_tools)
+                if reg is not None:
+                    eff_prompt = prompt
+                    if phase_system_text:
+                        eff_prompt = phase_system_text + "\n\n" + prompt
+                    out = t.complete_with_tools(eff_prompt, reg)
+                    if isinstance(out, (bytes, bytearray)):
+                        return out.decode("utf-8", errors="replace")
+                    return str(out)
+            except Exception as _transport_exc:
+                # A transport was available but the call failed. Do NOT silently
+                # fall back to a different (possibly expired) provider; surface
+                # the real error so callers can diagnose it.
+                raise ExecutorError(
+                    f"transport call failed for phase '{phase}': {_transport_exc}"
+                ) from _transport_exc
+
+    # Default (hermetic / no-transport) path: include tools in body.
+    result = _omniroute_call(
+        combo, messages, timeout or CLOUD_TIMEOUT,
+        tools=phase_tools if phase else None,
+    )
 
     choices = result.get("choices", [])
     if not choices:

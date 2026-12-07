@@ -117,6 +117,7 @@ def enrich_prompt(
     session_id: Optional[str] = None,
     repo_path: Optional[Path] = None,
     metrics=None,
+    role: Optional[str] = None,
 ) -> str:
     """Gather context from vault (CocoIndex) + past trajectories (Engram)
     + Serena (LSP symbol search) + archival consolidation (Layer 3) and
