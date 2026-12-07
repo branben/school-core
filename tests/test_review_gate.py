@@ -145,12 +145,38 @@ def test_deletion_of_module_and_its_test_passes(tmp_path):
 def test_modified_source_still_requires_test(tmp_path):
     """The deletion fix must not let an existing-but-modified source file skip
     coverage: a file that still exists in head is still 'changed source' and
-    must be named by a test."""
+    must be named by a test.
+
+    The fixture deliberately has a tests/ tree (so the gate reaches the
+    per-module coverage check instead of bailing on the fail-closed
+    'no test tree found' branch) but no test names the module. The diff is
+    only the module.py tweak (HEAD~1..HEAD); the unrelated test is committed
+    earlier so it is in the tree but not in the diff.
+    """
     r = _repo(tmp_path)
-    _commit(r, "module.py", "def f():\n    return 1\n")
-    # modify the module but add no test that names it -> must still fail
+    _commit(r, "tests/test_other.py", "def test_other():\n    assert True\n",
+            msg="add unrelated test school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 1\n", msg="add module school-core-1234")
     _commit(r, "module.py", "def f():\n    return 2\n", msg="tweak module school-core-1234")
-    assert _gate(r) == 1, "modifying an existing source file must still require coverage"
+    out = subprocess.run(
+        [sys.executable, str(Path(review_gate.__file__)), "--base", "HEAD~1", "--head", "HEAD"],
+        cwd=r, capture_output=True, text=True)
+    assert out.returncode == 1, out.stdout + out.stderr
+    # Prove we hit the PER-MODULE coverage check, not the fail-closed
+    # "no test tree found" branch: the message must name the missing module.
+    assert "no test names module 'module'" in out.stdout, out.stdout
+
+
+def test_modified_source_with_covering_test_passes(tmp_path):
+    """Positive control: a modified module that a test in the head tree names
+    must pass. tests/test_module.py is in the tree (the gate accepts the
+    filename as evidence that it covers module.py)."""
+    r = _repo(tmp_path)
+    _commit(r, "tests/test_module.py", "def test_f():\n    assert True\n",
+            msg="add test_module school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 1\n", msg="add module school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 2\n", msg="tweak module school-core-1234")
+    assert _gate(r) == 0, "modified module named by a covering test must pass"
 
 
 def test_merge_ref_head_resolves_bead_from_second_parent(tmp_path):
