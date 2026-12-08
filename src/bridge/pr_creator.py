@@ -607,10 +607,39 @@ def create_pr_for_issue(
     # rather than raising, so callers that already handle None keep working.
     _rejected = False
     _why = ""
-    if review_evidence and review_evidence.get("accepted") is False:
+    # Fail-closed publication guard. The boundary already holds the full
+    # evidence chain, so insufficient or unrecorded evidence must not produce
+    # a PR URL here either. Defence-in-depth for any DIRECT caller
+    # (`create_prs_for_results`, the module CLI, a future worker).
+    #
+    # (a) Review-shaped evidence must record acceptance. A review carrying
+    #     verdicts/scores/findings but no `accepted=True` is "acceptance not
+    #     recorded" (the phantom-PR gap) -> refuse. Absent evidence (None) is
+    #     the legacy direct/CLI path, left to the candidate spine.
+    # (b) A verify-gate result, when present, must have actually run and
+    #     passed; skipped/unavailable refuses (issue #139).
+    # (c) CRITICAL/HIGH entire findings still veto (unchanged).
+    if review_evidence and (
+        "accepted" in review_evidence
+        or "cto_verdict" in review_evidence
+        or "coo_verdict" in review_evidence
+        or "combined_score" in review_evidence
+        or "findings" in review_evidence
+    ):
+        if review_evidence.get("accepted") is not True:
+            _rejected = True
+            _why = (
+                "review rejected (accepted=False)"
+                if review_evidence.get("accepted") is False
+                else "acceptance not recorded (no accepted=True)"
+            )
+    if not _rejected and verify_result and (
+        verify_result.get("skipped") is True
+        or verify_result.get("passed") is not True
+    ):
         _rejected = True
-        _why = "review rejected (accepted=False)"
-    else:
+        _why = "verification skipped or not passed"
+    if not _rejected:
         _e_findings = (entire_review or {}).get("findings") or []
         if isinstance(_e_findings, list):
             for _f in _e_findings:
