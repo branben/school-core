@@ -155,6 +155,34 @@ class TestPublicationGuard:
 
     @patch("src.bridge.pr_creator._gh_api")
     @patch("src.bridge.pr_creator._gh")
+    def test_accepted_with_passing_verify_still_publishes(self, mock_gh, mock_api):
+        """Regression guard: the bridge's REAL evidence shape (accepted=True +
+        a passing verify_gate dict with passed/skipped/ran/results/failures)
+        must still reach publication — the fail-closed gate must not over-refuse
+        the shape the bridge actually produces."""
+        url = create_pr_for_issue(
+            _issue(),
+            _task(),
+            "user/test",
+            review_evidence={
+                "accepted": True,
+                "cto_verdict": "PASS",
+                "coo_verdict": "PASS",
+                "combined_score": 90.0,
+            },
+            verify_result={
+                "passed": True,
+                "skipped": False,
+                "ran": 3,
+                "results": [],
+                "failures": [],
+            },
+            dry_run=True,
+        )
+        assert url == "https://github.com/user/test/pull/0"
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
     def test_citation_form_is_reported(self, mock_gh, mock_api, capsys):
         """The entire veto rewrites findings with ``citation``, not file/line."""
         url = create_pr_for_issue(
