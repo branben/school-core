@@ -277,10 +277,21 @@ def main() -> int:
     # Each PR did change a test file -- just not one that exercised the
     # broken path. "A test changed" is not "this code is tested", and a gate
     # that cannot tell the difference is a checklist, not a verification.
+    # Source files that were deleted in this PR (no longer in the head tree)
+    # have no code left to exercise, so a module+test removal must not be
+    # reported as "changed source with no covering test". Only require a
+    # covering test for source that still exists (added or modified).
+    # Fail closed: if the head tree can't be read, keep every file so the
+    # gate cannot silently skip coverage.
+    try:
+        head_tree = set(git("ls-tree", "-r", "--name-only", args.head).splitlines())
+    except SystemExit:
+        head_tree = None
     src = [f for f in files
            if f.endswith(SRC_SUFFIXES)
            and not is_test(f)
-           and not any(fnmatch.fnmatch(f, pat) for pat in NO_TEST_NEEDED)]
+           and not any(fnmatch.fnmatch(f, pat) for pat in NO_TEST_NEEDED)
+           and (head_tree is None or f in head_tree)]
     if src:
         blob = _test_source_blob()
         if not blob:

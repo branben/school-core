@@ -139,7 +139,7 @@ TOOL_DEFINITIONS = [
         "name": "school_execute",
         "description": (
             "Execute a prompt against a specific agent/model. Routes to the correct "
-            "backend (OmniRoute, Foundry, Ollama, or A2A) automatically. "
+            "backend (OmniRoute, Ollama, or A2A) automatically. "
             "Use school_list_agents or school_route first to choose the agent."
         ),
         "inputSchema": {
@@ -156,6 +156,10 @@ TOOL_DEFINITIONS = [
                 "domain": {
                     "type": "string",
                     "description": "Domain for context injection (enriches prompt from vault + trajectories).",
+                },
+                "role": {
+                    "type": "string",
+                    "description": "Optional role for system prompt selection (searcher, executor, reviewer, browser, coder). Defaults to domain-based prompt.",
                 },
                 "system_prompt": {
                     "type": "string",
@@ -405,22 +409,35 @@ def _handle_school_execute(args: dict) -> dict:
     agent_name = args["agent"]
     prompt = args["prompt"]
     domain = args.get("domain", "_default")
+    role = args.get("role")
     system_prompt = args.get("system_prompt")
     timeout = args.get("timeout")
 
-    # System prompt: use domain default if none given
-    from src.core.director import SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT
+    # System prompt: use role-based prompt if role given, else domain default
+    from src.core.director import SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT, ROLE_SYSTEM_PROMPTS
 
     if system_prompt is None:
-        system_prompt = SYSTEM_PROMPTS.get(domain, DEFAULT_SYSTEM_PROMPT)
+        if role and role in ROLE_SYSTEM_PROMPTS:
+            system_prompt = ROLE_SYSTEM_PROMPTS[role]
+        else:
+            system_prompt = SYSTEM_PROMPTS.get(domain, DEFAULT_SYSTEM_PROMPT)
 
     # Context injection from vault + trajectories + Serena LSP symbols.
     # Resolve repo_path for Serena symbol enrichment when available.
     if enrich_prompt is not None:
         repo_path = _resolve_repo_path_for_mcp(args)
-        context_blob = enrich_prompt(domain, prompt, vault_path=DEFAULT_VAULT, repo_path=repo_path)
+        context_blob = enrich_prompt(domain, prompt, vault_path=DEFAULT_VAULT, repo_path=repo_path, role=role)
         if context_blob:
             system_prompt = system_prompt + context_blob
+
+    # A3: Inject semantic anchors for the role
+    try:
+        from src.core.director import _anchor_context
+        anchor_blob = _anchor_context(role or domain)
+        if anchor_blob:
+            system_prompt = system_prompt + "\n" + anchor_blob
+    except Exception:
+        pass
 
     # Call the model
     from src.crew.executor import call_model, ExecutorError
@@ -437,9 +454,7 @@ def _handle_school_execute(args: dict) -> dict:
 
     # Determine backend from COMBO_MAP
     combo = COMBO_MAP.get(agent_name, "unknown")
-    if combo.startswith("foundry/"):
-        backend = "Foundry"
-    elif combo.startswith("a2a/"):
+    if combo.startswith("a2a/"):
         backend = "A2A"
     else:
         backend = "OmniRoute"
@@ -688,9 +703,7 @@ def _resolve_repo_path_for_mcp(args: dict) -> Optional[Path]:
 
 def _backend_for_agent(agent_name: str) -> str:
     combo = COMBO_MAP.get(agent_name, "unknown")
-    if combo.startswith("foundry/"):
-        return "Foundry"
-    elif combo.startswith("a2a/"):
+    if combo.startswith("a2a/"):
         return "A2A"
     return "OmniRoute"
 

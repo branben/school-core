@@ -10,8 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import review_gate  # noqa: E402
 
@@ -120,6 +118,65 @@ def test_source_change_with_test_passes(tmp_path):
          "--base", "HEAD~2", "--head", "HEAD"],
         cwd=r, capture_output=True, text=True).returncode
     assert code == 0, "source + test with bead ID in same PR must pass"
+
+
+def _delete_and_commit(r: Path, *paths: str, msg: str = "") -> None:
+    """Delete files from the worktree and commit them (removing from index too)."""
+    run = lambda *a: subprocess.run(["git", *a], cwd=r, capture_output=True, text=True, check=True)
+    for p in paths:
+        (r / p).unlink()
+    run("add", "-A")
+    run("commit", "-qm", msg or "remove files")
+
+
+def test_deletion_of_module_and_its_test_passes(tmp_path):
+    """Deleting a module together with its test is a legitimate dead-code
+    removal, not 'changed source with no covering test': there is no source
+    left to exercise, so the coverage check must not fire on it."""
+    r = _repo(tmp_path)
+    _commit(r, "module.py", "def f():\n    return 1\n")
+    _commit(r, "tests/test_module.py",
+            "from module import f\n\ndef test_f():\n    assert f() == 1\n", msg="add test school-core-1234")
+    _delete_and_commit(r, "module.py", "tests/test_module.py",
+                       msg="remove orphaned module school-core-1234")
+    assert _gate(r) == 0, "deleting a module + its test must not fail the untested check"
+
+
+def test_modified_source_still_requires_test(tmp_path):
+    """The deletion fix must not let an existing-but-modified source file skip
+    coverage: a file that still exists in head is still 'changed source' and
+    must be named by a test.
+
+    The fixture deliberately has a tests/ tree (so the gate reaches the
+    per-module coverage check instead of bailing on the fail-closed
+    'no test tree found' branch) but no test names the module. The diff is
+    only the module.py tweak (HEAD~1..HEAD); the unrelated test is committed
+    earlier so it is in the tree but not in the diff.
+    """
+    r = _repo(tmp_path)
+    _commit(r, "tests/test_other.py", "def test_other():\n    assert True\n",
+            msg="add unrelated test school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 1\n", msg="add module school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 2\n", msg="tweak module school-core-1234")
+    out = subprocess.run(
+        [sys.executable, str(Path(review_gate.__file__)), "--base", "HEAD~1", "--head", "HEAD"],
+        cwd=r, capture_output=True, text=True)
+    assert out.returncode == 1, out.stdout + out.stderr
+    # Prove we hit the PER-MODULE coverage check, not the fail-closed
+    # "no test tree found" branch: the message must name the missing module.
+    assert "no test names module 'module'" in out.stdout, out.stdout
+
+
+def test_modified_source_with_covering_test_passes(tmp_path):
+    """Positive control: a modified module that a test in the head tree names
+    must pass. tests/test_module.py is in the tree (the gate accepts the
+    filename as evidence that it covers module.py)."""
+    r = _repo(tmp_path)
+    _commit(r, "tests/test_module.py", "def test_f():\n    assert True\n",
+            msg="add test_module school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 1\n", msg="add module school-core-1234")
+    _commit(r, "module.py", "def f():\n    return 2\n", msg="tweak module school-core-1234")
+    assert _gate(r) == 0, "modified module named by a covering test must pass"
 
 
 def test_merge_ref_head_resolves_bead_from_second_parent(tmp_path):

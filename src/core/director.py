@@ -31,7 +31,6 @@ from src.tools.cocoindex_client import cocoindex_available
 from src.core.context_orchestrator import DEFAULT_VAULT, enrich_prompt
 from src.core.repo_reader import CACHE_DIR as _REPO_CACHE_DIR
 from src.core.anchor_loader import AnchorRegistry
-from src.core.triage_classifier import classify_issue
 from src.sensors.activity_log import get_log
 from src.sensors.decision_log import get_decision_log, DecisionType
 from src.sensors.escalation_log import EscalationLog
@@ -1024,12 +1023,6 @@ def _acceptance_checks_from_spec(task: dict, repo: str = REPO_GLOBAL) -> list[di
     return checks
 
 
-def triage_issue(title: str, labels: list, body: str = "") -> dict:
-    """Classify an issue using the local rule-based classifier. Returns {category, state}."""
-    category, state = classify_issue(title, labels, body)
-    return {"category": category, "state": state}
-
-
 def _load_escalation_thresholds() -> dict:
     config_path = Path(__file__).parent.parent.parent / "config" / "escalation_thresholds.yaml"
     if not config_path.exists():
@@ -1078,7 +1071,7 @@ ROLE_ANCHOR_DOMAINS = {
     "searcher": ["debugging"],
     "executor": ["git-operations"],
     "reviewer": ["code-review"],
-    "browser": [],  # No domain-specific anchors yet
+    "browser": ["web-automation"],
     "coder": ["code-implementation", "python-testing"],
 }
 
@@ -1137,6 +1130,117 @@ def _anchor_context(role: str, domains: list[str] = None) -> Optional[str]:
         return None
 
     return "\n".join(lines)
+
+
+
+#: Role -> pipeline phase for the efficiency layer. Only roles whose work is
+#: NOT "implement the change" are overridden; everything else (coder, executor,
+#: browser, generic/agy/a2a roles) keeps the ``implement`` default. A searcher
+#: must not get the write path / apply_patch, and a reviewer must get the
+#: review prompt -- both were previously forced to ``implement``.
+_ROLE_PHASE = {
+    "searcher": "prime",
+    "reviewer": "review",
+}
+_DEFAULT_STUDENT_PHASE = "implement"
+
+
+def _resolve_student_phase(role: str) -> str:
+    return _ROLE_PHASE.get(role, _DEFAULT_STUDENT_PHASE)
+
+
+def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
+                          call_model_fn=None, run_recorder=None, root=None,
+                          phase=None, budget=None):
+    """Run the student model call through the efficiency layer.
+
+    Activates the crew efficiency modules (phase prompts, tool filtering,
+    budget envelope, retry loop, run recording) around the student model call
+    so they take effect in production runs, not just in tests. The phase is
+    derived from ``role`` (or passed in); it is NOT hardcoded to
+    ``implement``. The budget is shared across calls in a run and actually
+    enforces (charge raises BudgetExhausted on overrun; it is never swallowed).
+    Degrades gracefully when ``call_model_fn`` is a test stub that does not
+    accept the extra keyword arguments.
+    """
+    import inspect
+    if call_model_fn is None:
+        call_model_fn = call_model
+
+    if phase is None:
+        phase = _resolve_student_phase(role)
+
+    # The budget is owned by the run (run_task passes one in) so usage
+    # accumulates across calls; when absent we create one so direct callers
+    # still get enforcement rather than a silent no-op.
+    from src.crew.budget_envelope import BudgetEnvelope
+    if budget is None:
+        budget = BudgetEnvelope()
+
+    # The retry loop actually retries; run_phase would execute exactly once.
+    from src.crew.retry_loop import RetryLoop
+    retry = RetryLoop(max_retries=2)
+
+    accepts = set()
+    try:
+        accepts = set(inspect.signature(call_model_fn).parameters)
+    except (TypeError, ValueError):
+        accepts = set()
+    accepts_phase = "phase" in accepts
+
+    # The real call_model owns phase wiring (it injects the phase prompt,
+    # filters the tool subset, and sets read_only=(phase != "implement")). So
+    # when the callable accepts ``phase`` we defer to it and do NOT prepend a
+    # prompt here -- that would inject it twice and, worse, with the wrong
+    # phase. Only fall back to injecting here when the callable cannot take
+    # ``phase`` (test stubs), using the resolved phase.
+    if not accepts_phase:
+        try:
+            from src.crew.phase_prompts import get_phase_prompt
+            phase_prompt = get_phase_prompt(phase)
+            if phase_prompt:
+                system_prompt = (phase_prompt + "\n\n" + (system_prompt or "")).strip()
+        except Exception:
+            pass
+
+    def _phase_fn():
+        kwargs = {}
+        if "system_prompt" in accepts:
+            kwargs["system_prompt"] = system_prompt
+        if "timeout" in accepts:
+            kwargs["timeout"] = timeout
+        if accepts_phase:
+            kwargs["phase"] = phase
+        if "root" in accepts:
+            kwargs["root"] = root
+        return call_model_fn(role, prompt, **kwargs)
+
+    if retry is not None:
+        result = retry.run_with_retry(phase, _phase_fn)
+        if not getattr(result, "success", True):
+            raise RuntimeError(getattr(result, "error", "") or f"{phase} phase failed")
+        output = getattr(result, "output", None)
+    else:
+        output = _phase_fn()
+
+    # Charge the successful output after the retry loop. Budget-exhaustion
+    # here is fatal and must not be retried (it is not transient); it
+    # propagates rather than being swallowed.
+    if output is not None:
+        budget.charge(phase, max(1, len(str(output)) // 4))
+
+    # 4. Record the phase for observability.
+    if run_recorder is not None:
+        try:
+            run_recorder.record_phase(
+                phase, success=True,
+                tokens_out=max(1, len(str(output)) // 4) if output is not None else 0,
+            )
+        except Exception:
+            pass
+
+    return output
+
 
 
 def run_task(
@@ -1210,6 +1314,11 @@ def run_task(
     if store is None:
         store = ScoreStore()
 
+    # RunRecorder: emit a JSONL run record for every task.
+    from src.crew.run_record import RunRecorder as _RunRecorder
+    _run_recorder = _RunRecorder()
+    _run_recorder.start_run(bead_id="")
+
     if provided_student_output is not None and isolated_phases:
         raise ValueError(
             "provided_student_output is invalid with isolated_phases: "
@@ -1259,6 +1368,10 @@ def run_task(
             },
             expected="Decoupled context should raise output diversity",
         )
+        try:
+            _run_recorder.finalize_run(success=True)
+        except Exception:
+            pass
         return {
             "status": "success",
             "domain": domain,
@@ -1307,6 +1420,10 @@ def run_task(
             role = lora_role
 
     if role not in COMBO_MAP:
+        try:
+            _run_recorder.finalize_run(success=False)
+        except Exception:
+            pass
         return {"status": "error", "domain": domain, "difficulty": difficulty,
                 "agent": role, "error": f"Unknown role '{role}' — not in COMBO_MAP"}
 
@@ -1384,6 +1501,10 @@ def run_task(
     else:
         route = route_task(store, domain, difficulty)
         if route.blocked:
+            try:
+                _run_recorder.finalize_run(success=False)
+            except Exception:
+                pass
             return {"status": "blocked", "domain": domain, "difficulty": difficulty,
                     "agent": role, "role_score": route.score or 0.0,
                     "gate_threshold": GATES.get(difficulty, 0)}
@@ -1414,6 +1535,10 @@ def run_task(
             if esc is not None:
                 role, response, error, escalated = esc
             else:
+                try:
+                    _run_recorder.finalize_run(success=False)
+                except Exception:
+                    pass
                 return {"status": "blocked", "domain": domain, "difficulty": difficulty,
                         "agent": role, "reason": f"readiness check failed (confidence={confidence:.1f}) and A2A fallback unavailable"}
 
@@ -1495,16 +1620,28 @@ def run_task(
             if provided_student_output is not None:
                 response = provided_student_output
             else:
+                # One budget per run, shared by every student-model call in
+                # this run so usage accumulates and is actually enforced.
+                from src.crew.budget_envelope import BudgetEnvelope
+                budget = BudgetEnvelope()
                 if pipeline_metrics is not None:
                     with pipeline_metrics.stage("student_model"):
-                        response = call_model(role, prompt, system_prompt=system_prompt)
+                        response = _execute_student_model(
+                            role, prompt, system_prompt=system_prompt,
+                            call_model_fn=call_model, run_recorder=_run_recorder,
+                            root=repo_path, budget=budget,
+                        )
                     pipeline_metrics.record_model(
                         role,
                         prompt_chars=len(prompt or "") + len(system_prompt or ""),
                         output_chars=len(response or ""),
                     )
                 else:
-                    response = call_model(role, prompt, system_prompt=system_prompt)
+                    response = _execute_student_model(
+                        role, prompt, system_prompt=system_prompt,
+                        call_model_fn=call_model, run_recorder=_run_recorder,
+                        root=repo_path, budget=budget,
+                    )
             # Fix code block language tags based on file path comments.
             # The student model often puts Rust/Go/TS code in a ```python block.
             if response:
@@ -1533,6 +1670,10 @@ def run_task(
             # ACRouter feedback: a hard routing failure is a strong negative
             # outcome for the combo that was selected.
             _record_acrouter_outcome(role, success=False, quality=0.0)
+            try:
+                _run_recorder.finalize_run(success=False, escalated=True)
+            except Exception:
+                pass
             return {"status": "error", "domain": domain, "difficulty": difficulty,
                     "agent": role, "error": error, "old_score": old_score,
                     "new_score": store.get_score(role, domain), "trajectory": traj_path,
@@ -1548,6 +1689,10 @@ def run_task(
     # Both must PASS for the work to be accepted.
     import uuid
     bead = f"{role}-{domain}-{uuid.uuid4().hex[:8]}"
+
+    # RunRecorder: associate the run record with this bead.
+    if _run_recorder.current is not None:
+        _run_recorder.current.bead_id = bead
 
     write_bookbag(
         bead,
@@ -1592,6 +1737,12 @@ def run_task(
         # Rank 2: include ce_phases ONLY when the CE loop ran (see note above).
         if ce_enabled:
             result["ce_phases"] = ce_phases
+        try:
+            if _run_recorder.current is not None:
+                _run_recorder.current.bead_id = bead
+            _run_recorder.finalize_run(success=True)
+        except Exception:
+            pass
         sys.stderr.write(
             f"[director] Async dispatch: bead={bead} role={role} "
             f"\u2192 awaiting teacher review\n"
@@ -1624,6 +1775,10 @@ def run_task(
             "trajectory": traj_path,
             "capability": capability,
         }
+    try:
+        _run_recorder.finalize_run(success=False)
+    except Exception:
+        pass
 
     # Score reflects review: accepted → high score, rejected → penalty.
     # Note: callers (autonomous_loop, issue_bridge) call evaluate_and_update()
@@ -1681,6 +1836,13 @@ def run_task(
     # the normalized router signal. This runs after optional DoD evaluation so
     # the returned result and the learning record describe the same decision.
     _attach_teacher_evidence(result)
+    try:
+        _run_recorder.finalize_run(
+            success=bool(result.get("accepted", True)),
+            escalated=bool(result.get("escalation", False)),
+        )
+    except Exception:
+        pass
     return result
 
 

@@ -161,6 +161,50 @@ When you inhabit a role with standards, you maintain those standards across
 sessions. The role is the persistent identity; the prompt is just the
 current assignment.
 
+### Specialized Roles (MCP Agents)
+
+Beyond the pedagogical roles (Student/Teacher/Principal), the system defines
+five **specialized agent roles** used by the MCP server for task execution:
+
+| Role | Description |
+|------|-------------|
+| **searcher** | Code search agent — produces ripgrep/ast-grep commands, traces call paths |
+| **executor** | Terminal operations — shell commands, git, build systems |
+| **reviewer** | Code review — adversarial review patterns, security analysis |
+| **browser** | Web automation — page navigation, form interaction, data extraction |
+| **coder** | Code generation — complete implementations, matching project style |
+
+Each role has a tailored system prompt (`ROLE_SYSTEM_PROMPTS` in `director.py`)
+and domain-specific semantic anchors (see `ROLE_ANCHOR_DOMAINS`).
+
+### Bookbag Schema
+
+The bookbag is a JSON contract stored at `~/.hermes/bookbag/<bead>.json`.
+It carries task context between pipeline stages:
+
+```json
+{
+  "bead_id": "string",
+  "domain": "string",
+  "difficulty": "string",
+  "prompt": "string",
+  "system_prompt": "string (optional)",
+  "role": "string (optional)",
+  "context_blob": "string (optional)"
+}
+```
+
+### Orca Dispatch Flow
+
+1. Principal routes task by competency score
+2. FirstMate wraps Orca for multi-agent fan-out
+3. Orca owns all worktrees (persistent, survive agent deaths)
+4. Each student/teacher gets a dedicated worktree
+5. Principal is the conductor process (not a worktree)
+6. Sleep/wake/review loop is a native Orca automation
+
+---
+
 ### 3. Ground Truth Over Confidence
 
 A score without ground truth is just a number. We measure whether the work

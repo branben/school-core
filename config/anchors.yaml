@@ -339,3 +339,42 @@ anchor_registry:
       - "test_player_joins_room_and_appears_in_player_list"
       - "test_host_starts_game_with_insufficient_players_shows_error"
     difficulty_gate: easy
+
+  - name: "Page Object Model"
+    tier: methodology
+    domain: web-automation
+    activation_pattern: "Encapsulate page structure and interactions in reusable page objects"
+    expected_behaviors:
+      - "Page elements are encapsulated in page object classes"
+      - "Tests interact through page object methods, not raw selectors"
+      - "Page objects are reusable across multiple tests"
+    examples:
+      - "LoginPage class with login(username, password) method"
+      - "CheckoutPage with fillShipping() and submitOrder() methods"
+    difficulty_gate: medium
+
+  - name: "Selector Strategy"
+    tier: principle
+    domain: web-automation
+    activation_pattern: "Prefer stable, semantic selectors over brittle CSS/XPath"
+    expected_behaviors:
+      - "Uses data-testid or ARIA roles as primary selectors"
+      - "Avoids positional or class-based selectors when possible"
+      - "Documents fallback strategies for dynamic content"
+    examples:
+      - "page.getByRole('button', { name: 'Submit' })"
+      - "page.getByTestId('checkout-submit')"
+    difficulty_gate: easy
+
+  - name: "Wait Strategy"
+    tier: technique
+    domain: web-automation
+    activation_pattern: "Use explicit, condition-based waits instead of fixed sleeps"
+    expected_behaviors:
+      - "Waits for specific conditions (element visible, network idle)"
+      - "Avoids arbitrary setTimeout/sleep calls"
+      - "Handles loading states and transitions gracefully"
+    examples:
+      - "await page.waitForSelector('[data-loaded]')"
+      - "await expect(locator).toBeVisible()"
+    difficulty_gate: easy
