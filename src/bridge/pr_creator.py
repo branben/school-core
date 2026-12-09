@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 API_BASE = "https://api.github.com"
 
@@ -666,6 +667,25 @@ def create_pr_for_issue(
         print(f"[pr_creator] DRY RUN: Would write {len(response_text)} chars of output")
         print(f"[pr_creator] DRY RUN: Would PR '{title}'")
         return f"https://github.com/{repo}/pull/0"
+
+    # One open PR per issue — reuse an existing open PR for this branch rather
+    # than opening a duplicate (the 57-PR duplicate loop). Fail-closed: if the
+    # duplicate check cannot be completed, refuse rather than risk a second PR.
+    owner = repo.split("/", 1)[0]
+    open_prs = _gh_api(
+        "GET",
+        f"repos/{repo}/pulls?head={owner}:{quote(branch, safe='')}&state=open",
+    )
+    if open_prs is None:
+        sys.stderr.write(
+            f"[pr_creator] #{num}: could not verify no-existing-PR — refusing to publish\n"
+        )
+        return None
+    if isinstance(open_prs, list) and open_prs:
+        _existing = open_prs[0].get("html_url") if isinstance(open_prs[0], dict) else None
+        if _existing:
+            sys.stderr.write(f"[pr_creator] #{num}: reusing existing open PR {_existing}\n")
+            return _existing
 
     # 1. Resolve base branch + SHA, create (or reuse) the branch.
     base_branch = _resolve_base_branch(repo)

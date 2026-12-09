@@ -199,3 +199,26 @@ class TestPublicationGuard:
         )
         assert url is None
         assert "src/app/main.py:42" in capsys.readouterr().err
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_existing_open_pr_reused_not_duplicated(self, mock_gh, mock_api):
+        """One open PR per issue: a re-run for an issue whose branch already
+        carries an open PR reuses it instead of opening a second (the 57-PR
+        duplicate loop). The open-PR check short-circuits before any creation,
+        so `gh pr create` is never reached."""
+        mock_api.return_value = [{"html_url": "https://github.com/user/test/pull/7"}]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url == "https://github.com/user/test/pull/7"
+        mock_gh.assert_not_called()
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_unverifiable_duplicate_check_refuses(self, mock_gh, mock_api):
+        """Fail-closed: if the duplicate check cannot be completed, refuse
+        rather than risk a second PR. The first _gh_api call is the duplicate
+        check; a None there means unverifiable."""
+        mock_api.side_effect = [None]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url is None
+        mock_gh.assert_not_called()
