@@ -668,9 +668,20 @@ def create_pr_for_issue(
         print(f"[pr_creator] DRY RUN: Would PR '{title}'")
         return f"https://github.com/{repo}/pull/0"
 
-    # One open PR per issue — reuse an existing open PR for this branch rather
-    # than opening a duplicate (the 57-PR duplicate loop). Fail-closed: if the
-    # duplicate check cannot be completed, refuse rather than risk a second PR.
+    # Preflight 1/2 — the intake issue must resolve to an open issue. Fail-closed:
+    # a missing/closed/deleted issue is a phantom and must not publish. (The
+    # endpoint is issues/{num}, so the returned issue is the intake issue by
+    # construction; we require it to resolve open.)
+    issue_json = _gh_api("GET", f"repos/{repo}/issues/{num}")
+    if not isinstance(issue_json, dict) or issue_json.get("state") != "open":
+        sys.stderr.write(
+            f"[pr_creator] #{num}: intake issue does not resolve (missing/closed) — refusing to publish\n"
+        )
+        return None
+
+    # Preflight 2/2 — one open PR per issue: reuse an existing open PR for this
+    # branch rather than opening a duplicate (the 57-PR duplicate loop). Fail-closed:
+    # if the duplicate check cannot be completed, refuse rather than risk a second PR.
     owner = repo.split("/", 1)[0]
     open_prs = _gh_api(
         "GET",

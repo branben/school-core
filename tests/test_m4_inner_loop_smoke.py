@@ -122,6 +122,7 @@ class TestPrDiffIncludesArtifacts:
         """The full GitHub API call sequence for create_pr_for_issue, with an
         extra blob POST per generated artifact."""
         calls = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
             [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-163-m4-smoke-test"},
