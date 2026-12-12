@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -41,13 +43,17 @@ def _call_serena_tool(
     tool_name: str,
     arguments: dict[str, Any],
     project_path: Optional[Path] = None,
-    timeout: int = 20,
+    timeout: float = 20.0,
 ) -> Optional[dict[str, Any]]:
     """Start Serena, call a single MCP tool, return the parsed result.
 
     Starts ``serena start-mcp-server`` as a subprocess, performs the
     MCP handshake (initialize → initialized notification), sends a
     ``tools/call`` request, reads the response, and shuts down.
+
+    ``timeout`` is the budget for the **whole** call (handshake included),
+    not per-read: the two reads share one deadline, so the call cannot
+    take twice its timeout.
 
     Returns the parsed JSON content from the MCP tool result, or
     ``None`` on any failure.
@@ -69,6 +75,11 @@ def _call_serena_tool(
     except (FileNotFoundError, OSError) as exc:
         sys.stderr.write(f"[serena] failed to start: {exc}\n")
         return None
+
+    # ONE reader per process: a per-read pump swallows the response to the
+    # next read (measured 2026-12-12 — every real Serena call returned None).
+    reader = _ProcReader(proc)
+    deadline = time.monotonic() + timeout
 
     try:
         # ── Step 1: MCP initialize ──
@@ -94,7 +105,7 @@ def _call_serena_tool(
 
         # Read lines until we get the initialize response (skip log/status
         # lines that some MCP servers emit on stdout before JSON-RPC).
-        init_response = _read_jsonrpc_response(proc, expected_id=1, timeout=timeout)
+        init_response = reader.read(expected_id=1, deadline=deadline)
         if init_response is None:
             sys.stderr.write("[serena] no initialize response\n")
             return None
@@ -126,7 +137,7 @@ def _call_serena_tool(
         proc.stdin.flush()
 
         # ── Step 4: Read the tool response ──
-        tool_response = _read_jsonrpc_response(proc, expected_id=2, timeout=timeout)
+        tool_response = reader.read(expected_id=2, deadline=deadline)
         if tool_response is None:
             sys.stderr.write(f"[serena] no response for tool '{tool_name}'\n")
             return None
@@ -157,35 +168,77 @@ def _call_serena_tool(
         _shutdown_proc(proc)
 
 
-def _read_jsonrpc_response(
-    proc: subprocess.Popen,
-    expected_id: int,
-    timeout: int,
-) -> Optional[dict[str, Any]]:
-    """Read lines from the subprocess stdout until a JSON-RPC message
-    with the expected ID is found (or timeout). Non-JSON lines are
-    silently skipped.
+class _ProcReader:
+    """Background reader for one subprocess's stdout.
+
+    ONE pump thread per *process*, not per read. A per-read pump races the
+    previous one for lines, and its queue dies with the call that created
+    it — so the response to the *next* read is lost. Measured 2026-12-12:
+    the initialize read's pump swallowed the tool response, and every real
+    Serena call returned ``None``.
+
+    The pump thread is a daemon, so a stuck read can never delay
+    interpreter shutdown.
     """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            # Process closed its stdout — give it a moment for stderr
-            # to settle, then check if it exited with an error.
-            return None
-        line = line.strip()
-        if not line:
-            continue
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self._proc = proc
+        self._lines: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._thread = threading.Thread(
+            target=self._pump, name="serena-stdout", daemon=True
+        )
+        self._thread.start()
+
+    def _pump(self) -> None:
+        stdout = self._proc.stdout
+        if stdout is None:
+            self._lines.put(None)
+            return
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            # Debug/log line from the MCP server on stdout — skip.
-            continue
-        if msg.get("id") == expected_id:
-            return msg
-        # Could be a notification or a response with a different ID —
-        # keep reading.
-    return None
+            while True:
+                line = stdout.readline()
+                if not line:
+                    break
+                self._lines.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._lines.put(None)  # EOF sentinel
+
+    def read(self, expected_id: int, deadline: float) -> Optional[dict[str, Any]]:
+        """Return the JSON-RPC message with ``expected_id``, or ``None``.
+
+        The deadline is honoured even when the server accepts the request
+        and never answers: a bare ``proc.stdout.readline()`` blocks
+        indefinitely, so a deadline that is only checked *between* reads is
+        not a deadline at all. Measured 84.9s for a single ``find_symbol``
+        call against a 60s pytest cap, which aborted the school-core suite
+        at 87% with no summary.
+        """
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
+                return None
+            if line is None:
+                # Process closed its stdout — give it a moment for stderr
+                # to settle, then check if it exited with an error.
+                return None
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                # Debug/log line from the MCP server on stdout — skip.
+                continue
+            if msg.get("id") == expected_id:
+                return msg
+            # Could be a notification or a response with a different ID —
+            # keep reading.
 
 
 def _shutdown_proc(proc: subprocess.Popen) -> None:
@@ -213,17 +266,19 @@ def _shutdown_proc(proc: subprocess.Popen) -> None:
 def find_symbol(
     name: str,
     project_path: Optional[Path] = None,
+    timeout: float = 20.0,
 ) -> Optional[dict[str, Any]]:
     """Resolve a symbol name to its definition location via Serena's LSP.
 
     Returns a dict with keys like ``name``, ``kind``, ``file``, ``line``,
     ``container_name``, or ``None`` if the symbol is not found or Serena
-    is unavailable.
+    is unavailable. ``timeout`` bounds the whole call.
     """
     return _call_serena_tool(
         "find_symbol",
         {"name_path_pattern": name, "include_body": False},
         project_path=project_path,
+        timeout=timeout,
     )
 
 
