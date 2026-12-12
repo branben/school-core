@@ -7,6 +7,14 @@ Always returns a score (0-100).
 import ast
 import re
 
+# Path-like tokens, plus the known file extensions. One linear scan replaces
+# ten ``[\w./-]+\.ext`` regexes over the whole text: none of those patterns
+# starts with a literal, so CPython's engine retried every start position and
+# backtracked quadratically (~8s of CPU for a 10k-character input, enough to
+# blow a test-suite timeout under load).
+_PATH_TOKEN_RE = re.compile(r"[\w./-]+")
+_FILE_EXTS = ("py", "js", "ts", "md", "json", "yaml", "yml", "toml", "cfg", "txt")
+
 
 class HeuristicScorer:
     """Scores output using heuristics: grounding, syntax, complexity.
@@ -71,20 +79,26 @@ class HeuristicScorer:
         return max(0.0, 100.0 - penalty)
 
     def _extract_file_refs(self, text: str) -> set:
-        """Extract file path references from text."""
-        patterns = [
-            r'[\w./-]+\.py',
-            r'[\w./-]+\.js',
-            r'[\w./-]+\.ts',
-            r'[\w./-]+\.md',
-            r'[\w./-]+\.json',
-            r'[\w./-]+\.yaml',
-            r'[\w./-]+\.yml',
-            r'[\w./-]+\.toml',
-            r'[\w./-]+\.cfg',
-            r'[\w./-]+\.txt',
-        ]
+        """Extract file path references from text.
+
+        One linear scan: find the path-like tokens, then look for each known
+        extension inside them. The previous implementation ran ten
+        ``[\\w./-]+\\.ext`` regexes over the whole text; because none of those
+        patterns starts with a literal, CPython's engine retried every start
+        position and backtracked quadratically (~8s of CPU for a 10k-character
+        input, enough to blow a test-suite timeout under load). This returns
+        the SAME set, in linear time.
+        """
         refs = set()
-        for pat in patterns:
-            refs.update(re.findall(pat, text))
+        for token_match in _PATH_TOKEN_RE.finditer(text):
+            token = token_match.group(0)
+            for ext in _FILE_EXTS:
+                needle = "." + ext
+                pos = token.find(needle)
+                while pos != -1:
+                    if pos > 0:
+                        # Needs at least one path character in front of the
+                        # extension: a bare ".py" is not a file reference.
+                        refs.add(token[: pos + len(needle)])
+                    pos = token.find(needle, pos + 1)
         return refs
