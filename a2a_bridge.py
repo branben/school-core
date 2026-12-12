@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import sys
@@ -84,6 +85,12 @@ def dispatch(webhook_url: str, secret: str, task: str) -> dict:
         raise RuntimeError(f"Dispatch failed: {exc.reason}") from exc
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Dispatch returned malformed JSON: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # Transport failure while the response body is being read (connection
+        # reset, socket timeout, truncated read). urllib only wraps errors
+        # raised by urlopen(); a failure during resp.read() escapes raw and
+        # breaks the RuntimeError contract callers rely on.
+        raise RuntimeError(f"Dispatch failed: {exc}") from exc
 
 
 def poll_run_status(
