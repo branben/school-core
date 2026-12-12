@@ -332,6 +332,27 @@ def _classify_infra_outcome(status: str, error: Any = None) -> str:
     return OUTCOME_INFRA
 
 
+# A route block means the router found no agent above the gate. It is a
+# coverage problem, not a transient one: no amount of retrying creates an
+# agent, so the issue is parked instead of spending a cycle on a doomed retry.
+ROUTE_BLOCKED_REASON = "no_eligible_agent"
+
+
+def _is_route_blocked(task_result: Any) -> bool:
+    """True when a task was blocked because no agent cleared the gate.
+
+    Only the director's route block carries this marker. The readiness/A2A
+    failure and the crew's own recoverable "blocked" do not, so they keep
+    their retry-once semantics.
+    """
+    if not isinstance(task_result, dict):
+        return False
+    return (
+        task_result.get("status") == "blocked"
+        and task_result.get("blocked_reason") == ROUTE_BLOCKED_REASON
+    )
+
+
 def _terminal_class_for_recorded_run(record: dict) -> Optional[str]:
     """Return the terminal class implied by one recorded ``last_run`` entry.
 
@@ -2163,6 +2184,16 @@ def bridge_issues(
         metrics = PipelineMetrics()
         if _is_terminal_outcome(processed.get(num)):
             continue
+        if retries.get(num, 0) >= RETRY_LIMIT:
+            # The retry budget for this issue is already spent and its outcome
+            # was not terminal (infra failure or route block). Stay eligible —
+            # but do not burn another crew cycle re-dispatching an issue that
+            # already failed RETRY_LIMIT times.
+            sys.stderr.write(
+                f"[issue_bridge] #{num}: retry budget exhausted — parked "
+                f"(eligible, not dispatched)\n"
+            )
+            continue
         # MAX_ISSUES_PER_CYCLE: cap issues per cycle so the budget is not
         # consumed before the crew is reached. Must match school-loop.yml.
         issue_count += 1
@@ -3559,7 +3590,11 @@ def bridge_issues(
             _save_retries(retries)
         else:
             err = task_result.get("error")
-            attempts = retries.get(num, 0) + 1
+            # A route block is not transient: retrying cannot produce an
+            # agent, so it goes straight to the parked branch instead of
+            # spending a whole cycle on a retry that cannot succeed.
+            route_blocked = _is_route_blocked(task_result)
+            attempts = RETRY_LIMIT if route_blocked else retries.get(num, 0) + 1
             if attempts < RETRY_LIMIT:
                 outcome = _outcome_fields(
                     status="retry",
@@ -3658,7 +3693,6 @@ def bridge_issues(
                                        retry_limit=RETRY_LIMIT)
                 except Exception as e_notify:
                     sys.stderr.write(f"[issue_bridge] Alert failed for #{num}: {e_notify}\n")
-                retries.pop(num, None)
                 # Retry budget exhausted. Classify by whether the crew actually
                 # reached a verdict: a terminal lifecycle (done/error) is a
                 # bounded stop (BURN); anything else (timeout, spawn_failed)
@@ -3669,10 +3703,31 @@ def bridge_issues(
                 outcome_class = _classify_infra_outcome(status, error=err)
                 processed[num] = outcome_class
                 if outcome_class == OUTCOME_INFRA:
+                    if route_blocked:
+                        # A route block adds NO GitHub label — _mark_github_issue
+                        # only acts on success/error — and the issue stays open,
+                        # so fetch_issues returns it again next cycle. Popping
+                        # the counter here reset the budget to 1 and re-dispatched
+                        # the same issue forever (data/async_bridge_stderr.log,
+                        # #415). Keep the exhausted counter: it is what bounds the
+                        # dispatches. INFRA is not terminal, so the issue stays
+                        # ELIGIBLE — parked, not burned — and can be re-armed by
+                        # clearing its entry in data/retry_issues.json.
+                        retries[num] = attempts
+                        _save_retries(retries)
+                    else:
+                        # Transient failure: the school-failed label added above
+                        # is the durable record, so clear the counter. This is the
+                        # documented retry-once contract (tests/test_issue_bridge.py
+                        # ::TestRetryOnce).
+                        retries.pop(num, None)
                     sys.stderr.write(
                         f"[issue_bridge] #{num}: retry budget exhausted but "
                         f"status={status} — keeping eligible (INFRA)\n"
                     )
+                else:
+                    # Terminal outcome: the issue is done — drop the counter.
+                    retries.pop(num, None)
 
     # Flush removed: batch-flush is now per-record
     _save_retries(retries)
