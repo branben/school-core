@@ -91,7 +91,7 @@ class TestCreatePR:
             json.dumps({"defaultBranch": "main"}),  # repo view
             "abc123\n",                             # base sha
         ]
-        mock_api.return_value = None                # POST git/refs fails
+        mock_api.side_effect = [{"number": 0, "state": "open"}, [], None, None, None]  # issue resolves first; [] = no open PR; rest = branch/PR failures
         issue = {"issue_number": 5, "title": "Fix crash", "domain": "debugging", "difficulty": "medium"}
         task_result = {"response": "def fix(): pass", "agent": "foundry-coder-7b"}
         url = create_pr_for_issue(issue, task_result, "user/test")
@@ -106,6 +106,8 @@ class TestCreatePR:
             "https://github.com/user/test/pull/42",         # gh pr create
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-10-fix-the-thing"},  # create ref
             {"object": {"sha": "branchsha456"}},                  # read branch ref
@@ -129,6 +131,8 @@ class TestCreatePR:
             "https://github.com/user/test/pull/99",         # gh pr create
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-15-add-feature"},
             {"object": {"sha": "branchsha456"}},
@@ -157,7 +161,7 @@ class TestCreatePR:
         # Every gh call fails; _resolve_base_branch falls back, and the
         # subsequent API work cannot proceed, so no PR URL is returned.
         mock_gh.return_value = None
-        mock_api.return_value = None
+        mock_api.side_effect = [{"number": 0, "state": "open"}, [], None, None, None]  # issue resolves first; [] = no open PR; rest = branch/PR failures
         issue = {"issue_number": 20, "title": "Broken", "domain": "debugging", "difficulty": "hard"}
         task_result = {"response": "# output", "agent": "foundry-coder-7b"}
         url = create_pr_for_issue(issue, task_result, "user/test")
@@ -186,6 +190,8 @@ class TestCreatePRGuards:
             "https://github.com/user/test/pull/8",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-8-noop"},
             {"object": {"sha": "branchsha456"}},
@@ -218,6 +224,8 @@ class TestCreatePRGuards:
             "https://github.com/user/test/pull/9",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-9-real"},
             {"object": {"sha": "branchsha456"}},
@@ -244,6 +252,8 @@ class TestCreatePRGuards:
             "https://github.com/user/test/pull/10",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-10-unk"},
             {"object": {"sha": "branchsha456"}},
@@ -288,6 +298,8 @@ class TestCreatePRCrewPatch:
             "https://github.com/user/test/pull/11",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-11-crew"},
             {"object": {"sha": "branchsha456"}},
@@ -332,6 +344,8 @@ class TestCreatePRCrewPatch:
             "https://github.com/user/test/pull/12",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-12-crew"},
             {"object": {"sha": "branchsha456"}},
@@ -369,6 +383,8 @@ class TestCreatePRCrewPatch:
             "basesha123\n",
         ]
         mock_api.side_effect = [
+            {"number": 0, "state": "open"},  # intake issue resolves (preflight)
+            [],  # open-PR duplicate check (no open PR)
             None,  # branch does not exist yet (GET check)
             {"ref": "refs/heads/school/issue-13-crew"},
             {"object": {"sha": "branchsha456"}},

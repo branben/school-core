@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 API_BASE = "https://api.github.com"
 
@@ -607,10 +608,39 @@ def create_pr_for_issue(
     # rather than raising, so callers that already handle None keep working.
     _rejected = False
     _why = ""
-    if review_evidence and review_evidence.get("accepted") is False:
+    # Fail-closed publication guard. The boundary already holds the full
+    # evidence chain, so insufficient or unrecorded evidence must not produce
+    # a PR URL here either. Defence-in-depth for any DIRECT caller
+    # (`create_prs_for_results`, the module CLI, a future worker).
+    #
+    # (a) Review-shaped evidence must record acceptance. A review carrying
+    #     verdicts/scores/findings but no `accepted=True` is "acceptance not
+    #     recorded" (the phantom-PR gap) -> refuse. Absent evidence (None) is
+    #     the legacy direct/CLI path, left to the candidate spine.
+    # (b) A verify-gate result, when present, must have actually run and
+    #     passed; skipped/unavailable refuses (issue #139).
+    # (c) CRITICAL/HIGH entire findings still veto (unchanged).
+    if review_evidence and (
+        "accepted" in review_evidence
+        or "cto_verdict" in review_evidence
+        or "coo_verdict" in review_evidence
+        or "combined_score" in review_evidence
+        or "findings" in review_evidence
+    ):
+        if review_evidence.get("accepted") is not True:
+            _rejected = True
+            _why = (
+                "review rejected (accepted=False)"
+                if review_evidence.get("accepted") is False
+                else "acceptance not recorded (no accepted=True)"
+            )
+    if not _rejected and verify_result and (
+        verify_result.get("skipped") is True
+        or verify_result.get("passed") is not True
+    ):
         _rejected = True
-        _why = "review rejected (accepted=False)"
-    else:
+        _why = "verification skipped or not passed"
+    if not _rejected:
         _e_findings = (entire_review or {}).get("findings") or []
         if isinstance(_e_findings, list):
             for _f in _e_findings:
@@ -637,6 +667,36 @@ def create_pr_for_issue(
         print(f"[pr_creator] DRY RUN: Would write {len(response_text)} chars of output")
         print(f"[pr_creator] DRY RUN: Would PR '{title}'")
         return f"https://github.com/{repo}/pull/0"
+
+    # Preflight 1/2 — the intake issue must resolve to an open issue. Fail-closed:
+    # a missing/closed/deleted issue is a phantom and must not publish. (The
+    # endpoint is issues/{num}, so the returned issue is the intake issue by
+    # construction; we require it to resolve open.)
+    issue_json = _gh_api("GET", f"repos/{repo}/issues/{num}")
+    if not isinstance(issue_json, dict) or issue_json.get("state") != "open":
+        sys.stderr.write(
+            f"[pr_creator] #{num}: intake issue does not resolve (missing/closed) — refusing to publish\n"
+        )
+        return None
+
+    # Preflight 2/2 — one open PR per issue: reuse an existing open PR for this
+    # branch rather than opening a duplicate (the 57-PR duplicate loop). Fail-closed:
+    # if the duplicate check cannot be completed, refuse rather than risk a second PR.
+    owner = repo.split("/", 1)[0]
+    open_prs = _gh_api(
+        "GET",
+        f"repos/{repo}/pulls?head={owner}:{quote(branch, safe='')}&state=open",
+    )
+    if open_prs is None:
+        sys.stderr.write(
+            f"[pr_creator] #{num}: could not verify no-existing-PR — refusing to publish\n"
+        )
+        return None
+    if isinstance(open_prs, list) and open_prs:
+        _existing = open_prs[0].get("html_url") if isinstance(open_prs[0], dict) else None
+        if _existing:
+            sys.stderr.write(f"[pr_creator] #{num}: reusing existing open PR {_existing}\n")
+            return _existing
 
     # 1. Resolve base branch + SHA, create (or reuse) the branch.
     base_branch = _resolve_base_branch(repo)
