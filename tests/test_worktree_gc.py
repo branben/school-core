@@ -13,14 +13,68 @@ from src.tools.worktree_gc import (
     ACTION_KEEP,
     ACTION_PRUNE,
     ACTION_REMOVE,
+    EPHEMERAL_MIN_AGE_HOURS,
     WorktreeEntry,
     decide,
+    grace_for,
+    is_ephemeral,
     parse_worktree_list,
 )
 
 
 def _e(**kw) -> WorktreeEntry:
     return WorktreeEntry(path="/w/x", **kw)
+
+
+class TestEphemeralFamily:
+    """Automated per-run scratch worktrees (the teacher-* dispatch family) leak
+    a workspace every run, because the human 48h 'fresh work' grace keeps them
+    forever. They are scratch BY CONSTRUCTION - a dispatch creates one per run -
+    so the grace is the wrong policy for them. Every OTHER rail still applies:
+    they are only reaped when clean, merged and unattended.
+    """
+
+    BASE = {"is_main": False, "dirty": False, "merged": True, "age_hours": 100.0,
+            "active": False, "git_ok": True}
+
+    def test_detected_by_directory_name(self):
+        assert is_ephemeral(WorktreeEntry(path="/w/teacher-cto-branben__sound-royale-ny-4")) is True
+
+    def test_detected_by_branch_name(self):
+        assert is_ephemeral(
+            WorktreeEntry(path="/w/x", branch="branben/teacher-coo-a-2")
+        ) is True
+
+    def test_a_human_worktree_is_not_ephemeral(self):
+        assert is_ephemeral(WorktreeEntry(path="/w/my-feature")) is False
+
+    def test_grace_is_shorter_for_the_family(self):
+        assert grace_for(WorktreeEntry(path="/w/teacher-cto-x"), 48.0) == EPHEMERAL_MIN_AGE_HOURS
+        assert grace_for(WorktreeEntry(path="/w/my-feature"), 48.0) == 48.0
+
+    def test_young_ephemeral_is_reaped_where_a_human_worktree_is_kept(self):
+        """The exact leak: 3 minutes old. Same facts, different family."""
+        young = {**self.BASE, "age_hours": 0.05}
+        e = WorktreeEntry(path="/w/teacher-cto-x")
+        assert decide(e, **young)[0] == ACTION_KEEP          # human grace
+        assert decide(
+            e, **{**young, "min_age_hours": grace_for(e, 48.0)}
+        )[0] == ACTION_REMOVE
+
+    def test_the_family_still_obeys_every_safety_rail(self):
+        """Never weaken the rails to fix a leak: dirty / unmerged / active / None."""
+        e = WorktreeEntry(path="/w/teacher-cto-x")
+        g = {"min_age_hours": grace_for(e, 48.0)}
+        for override in (
+            {"dirty": True},
+            {"merged": False},
+            {"active": True},
+            {"age_hours": None},
+            {"git_ok": False},
+            {"is_main": True},
+        ):
+            action, reason = decide(e, **{**self.BASE, **g, **override})
+            assert action == ACTION_KEEP, f"{override} must KEEP, got {action} ({reason})"
 
 
 class TestParseWorktreeList:
