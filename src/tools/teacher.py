@@ -141,6 +141,11 @@ class TeacherWorktree:
         self._cycle_count = 0
         self._episodic_history: list[dict] = []
         self._booted = False
+        # Named outcomes of the most recent close(): each entry names the
+        # cleanup step that failed. close() never raises, and a swallowed
+        # failure used to leave no trace — the workspace then leaked silently
+        # and the periodic janitor kept it forever (see Layer 0 in close()).
+        self.close_failures: list[str] = []
         # When True, a FAIL verdict triggers the systematic-debugging + TDD
         # diagnose loop (Rank 1): the teacher writes a regression test that
         # reproduces the gate failure and records a root-cause diagnosis in
@@ -484,12 +489,21 @@ class TeacherWorktree:
 
         Idempotent: safe to call multiple times, on a partial boot, or when
         ``self._mgr`` is unset. Never raises — each step has its own
-        try/except so a failure in one does not skip the others.
+        try/except so a failure in one does not skip the others. A failed
+        step is recorded by name in ``self.close_failures`` and logged, so a
+        failed reap leaves a named trace instead of silence.
 
-        Three layers of registry cleanup so a re-serve after ``close()`` lands
-        on the canonical ``teacher-<role>`` name (no ``-2`` / ``-3``
-        suffix-spray):
+        Four layers of cleanup so a re-serve after ``close()`` lands on the
+        canonical ``teacher-<role>`` name (no ``-2`` / ``-3`` suffix-spray)
+        AND so the workspace this teacher created is actually released:
 
+        0. ``orca terminal close --worktree path:<path> --all`` — release
+           every PTY in the workspace. Each teacher workspace runs TWO Orca
+           terminals; closing only the review handle leaves the other alive
+           with its cwd inside the workspace, and the periodic janitor
+           (``tools/worktree_gc.py``) then keeps that workspace forever with
+           "a live process has cwd inside it" (measured 2026-12-12: 20 leaked
+           workspaces, 40 orphaned login shells).
         1. ``close_worktree(path)`` — primary path-based removal: covers the
            on-disk directory and the orca-side registration.
         2. ``orca worktree rm --worktree name:<canon> --force`` —
@@ -506,24 +520,41 @@ class TeacherWorktree:
         The terminal close runs first; only then the worktree cleanup. State
         is nilled unconditionally.
         """
+        self.close_failures = []
         if self._mgr:
             if self._review_terminal:
                 try:
                     self._mgr.close_terminal(self._review_terminal)
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.close_failures.append(f"review-terminal: {e}")
                 self._review_terminal = None
-            # Layers 1+2+3: combined worktree cleanup. Each step is
-            # independently best-effort so the union actually happens even
-            # when one of them raises (e.g. orca rejects the by-name form
-            # because the entry was already gone).
+            # Layers 0+1+2+3: combined cleanup. Each step is independently
+            # best-effort so the union actually happens even when one of them
+            # raises (e.g. orca rejects the by-name form because the entry was
+            # already gone) — and each failure is recorded by name.
             if self.worktree_path or self.worktree_name:
+                # Layer 0: release every Orca terminal (PTY) in the workspace.
+                # Each teacher workspace runs TWO terminals; closing only the
+                # review handle leaves the other PTY alive with its cwd inside
+                # the workspace, so the periodic janitor sees "a live process
+                # has cwd inside it" and keeps the workspace forever
+                # (measured 2026-12-12: 20 leaked workspaces, 40 orphaned
+                # login shells, the pile growing one run at a time).
+                if self.worktree_path:
+                    try:
+                        self._mgr._run_orca(
+                            ["terminal", "close", "--worktree",
+                             f"path:{self.worktree_path}", "--all"],
+                            timeout=15,
+                        )
+                    except Exception as e:
+                        self.close_failures.append(f"workspace-terminals: {e}")
                 # Layer 1: path-based removal (covers dir + orca registration).
                 if self.worktree_path:
                     try:
                         self._mgr.close_worktree(self.worktree_path)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        self.close_failures.append(f"worktree-remove: {e}")
                 # Layer 2: belt-and-suspenders by canonical name. Catches
                 # the case where path-based remove left a stale registry.
                 if self.worktree_name:
@@ -533,8 +564,8 @@ class TeacherWorktree:
                              f"name:{self.worktree_name}", "--force"],
                             timeout=15,
                         )
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        self.close_failures.append(f"worktree-remove-by-name: {e}")
                 # Layer 3: drop any leftover git admin entry. Tested with
                 # an isinstance guard so mocked ``REPO_PATH`` (a MagicMock)
                 # is naturally skipped in unit tests.
@@ -545,8 +576,8 @@ class TeacherWorktree:
                             ["git", "-C", str(rp), "worktree", "prune"],
                             capture_output=True, timeout=10,
                         )
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.close_failures.append(f"git-prune: {e}")
                 # Nil both worktree_path AND worktree_name so that calling
                 # ``close()`` a second time is a true no-op for the
                 # cleanup block. ``worktree_name`` is otherwise a role
@@ -557,6 +588,8 @@ class TeacherWorktree:
                 self.worktree_path = None
                 self.worktree_name = None
             self._booted = False
+        for failure in self.close_failures:
+            logger.warning("[teacher:%s] close() failed at %s", self.role, failure)
 
     def __enter__(self):
         if not self._booted:
