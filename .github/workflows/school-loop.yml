@@ -501,6 +501,25 @@ jobs:
           fi
           .venv/bin/python -m issue_bridge --repo "$SCHOOL_REPO" --once
 
+      - name: Reap teacher workspaces (cleanup)
+        # Runs even when the job FAILED or was CANCELLED — a cancelled cycle is
+        # exactly when its workspaces are orphaned. Without this step, the
+        # teacher workspaces a dispatch created stay registered in Orca with
+        # live login PTYs inside them, so the periodic janitor keeps every one
+        # of them ("a live process has cwd inside it") and removes nothing.
+        # The pile then grows by a few workspaces per cycle (measured
+        # 2026-12-12/13: 20 leaked workspaces, 40 orphaned login shells, and
+        # the teacher-cto-...-2 .. -6 suffix spray).
+        #
+        # The script closes ALL Orca terminals in each workspace and then
+        # removes the workspace through Orca's CLI — both steps are needed,
+        # because a live PTY is precisely what stops the janitor reaping it.
+        # Rails: clean tree, merged into origin/main, no live worker inside,
+        # and a 30-minute grace so an overlapping cycle is never reaped. It
+        # never forces, and it always exits 0 (cleanup must not fail a cycle).
+        if: always()
+        run: bash scripts/reap_teacher_workspaces.sh
+
       - name: Crew ledger reconciliation audit (advisory)
         # N10 / bead school-core-1u9. ADVISORY (always exits 0) and runs with
         # if: always() — deliberately, for two separate reasons.
