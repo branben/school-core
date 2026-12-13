@@ -140,10 +140,19 @@ class TestDispatch(unittest.TestCase):
     def test_raises_on_malformed_json(self):
         class Bad(_Handler):
             def do_POST(self):
+                # Drain the request body before responding. BaseHTTPRequestHandler
+                # is HTTP/1.0, so the server closes the connection after the
+                # response; closing a socket that still holds unread inbound
+                # data sends a TCP RST, which can discard the response before the
+                # client reads it. Without this the test is load-dependent.
+                length = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(length)
+                body = b"not json"
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(b"not json")
+                self.wfile.write(body)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Bad) as httpd:
             port = httpd.server_address[1]
@@ -153,6 +162,36 @@ class TestDispatch(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     bridge.dispatch(f"http://127.0.0.1:{port}/x", "s", "x")
                 self.assertIn("malformed JSON", str(ctx.exception))
+            finally:
+                httpd.shutdown()
+
+    def test_transport_failure_raises_runtime_error(self):
+        """A response that dies mid-body must surface as RuntimeError, not a raw OSError.
+
+        `dispatch` normalises HTTP errors, URL errors and JSON errors to
+        RuntimeError. A socket that resets (or times out) while the body is
+        being read escapes that contract as a raw ConnectionResetError /
+        TimeoutError, which callers cannot catch.
+        """
+        class Truncated(_Handler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(length)
+                body = b"not json"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body) + 50))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Truncated) as httpd:
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                with self.assertRaises(RuntimeError) as ctx:
+                    bridge.dispatch(f"http://127.0.0.1:{port}/x", "s", "x")
+                self.assertIn("Dispatch failed", str(ctx.exception))
             finally:
                 httpd.shutdown()
 

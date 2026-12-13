@@ -189,7 +189,8 @@ def test_director_dod_gate_passes_with_success(tmp_path: Path):
     with patch("src.core.director._load_spec") as mock_load, \
          patch("src.core.director.check_dod") as mock_check, \
          patch("src.core.director.call_model", return_value="Mocked response") as mock_model, \
-         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()):
+         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()), \
+         patch("src.core.director.enrich_prompt", return_value=""):
         mock_load.return_value = spec_content
         mock_check.return_value = {"passed": True, "failures": [], "spec_path": str(spec_file)}
         out = director.run_task(
@@ -219,7 +220,8 @@ def test_director_dod_gate_fails_on_criterion_miss(tmp_path: Path):
     with patch("src.core.director._load_spec") as mock_load, \
          patch("src.core.director.check_dod") as mock_check, \
          patch("src.core.director.call_model", return_value="Mocked response") as mock_model, \
-         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()):
+         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()), \
+         patch("src.core.director.enrich_prompt", return_value=""):
         mock_load.return_value = spec_content
         mock_check.return_value = {
             "passed": False,
@@ -244,7 +246,8 @@ def test_director_dod_gate_false_no_key_in_result():
     store.get_score.return_value = 100  # exceeds "hard" gate threshold
 
     with patch("src.core.director.call_model", return_value="Mocked response"), \
-         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()):
+         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()), \
+         patch("src.core.director.enrich_prompt", return_value=""):
         out = director.run_task(
             prompt="Simple task",
             domain="python-coding",
@@ -335,7 +338,8 @@ def test_director_provided_student_output_invalid_with_isolated_phases():
     store = MagicMock()
     store.get_score.return_value = 100
     with patch("src.core.director.call_model", return_value="Mocked response"), \
-         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()):
+         patch("src.core.director._run_two_judge_review", return_value=make_passing_review()), \
+         patch("src.core.director.enrich_prompt", return_value=""):
         try:
             director.run_task(
                 prompt="Task",

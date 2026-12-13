@@ -4,8 +4,9 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +18,24 @@ from typing import Optional
 _CONTEXT_CACHE_MAX = 64
 _CONTEXT_CACHE: OrderedDict[tuple, str] = OrderedDict()
 _CONTEXT_CACHE_LOCK = threading.RLock()
+
+# Probe budgets (seconds). Context probes are best-effort: a probe that
+# overruns its budget is DROPPED, never allowed to block the caller.
+#
+# Measured 2026-12-12: an unbounded read inside the Serena probe blocked
+# for 84.9s and the probe pool had no deadline either, so the school-core
+# suite aborted at 87% with no summary (exit 1).
+#
+# CONTEXT_POOL_DEADLINE_S bounds the whole probe pool; it sits above the
+# slowest probe's own budget (CocoIndex: 30s) so a healthy run is never
+# cut short, and below pytest's 60s per-test cap so a stuck probe fails
+# the test rather than the process.
+CONTEXT_POOL_DEADLINE_S = 35.0
+
+# SERENA_PROBE_BUDGET_S bounds the Serena probe as a whole. The probe
+# starts a FRESH MCP server per candidate symbol, so a per-call timeout
+# alone multiplies by the candidate count (3 candidates x ~85s).
+SERENA_PROBE_BUDGET_S = 20.0
 
 
 def clear_context_cache() -> None:
@@ -166,8 +185,26 @@ def enrich_prompt(
 
     parts = []
     if probes:
-        with ThreadPoolExecutor(max_workers=min(4, len(probes)), thread_name_prefix="school-context") as pool:
-            results = list(pool.map(_run_probe, probes))
+        # The pool has a deadline: ``pool.map`` would wait forever for a
+        # probe that never returns. Probes that miss the deadline are
+        # dropped; probes that finished are still used. Results are
+        # collected in SUBMISSION order, so rendering stays deterministic.
+        pool = ThreadPoolExecutor(
+            max_workers=min(4, len(probes)),
+            thread_name_prefix="school-context",
+        )
+        try:
+            futures = [pool.submit(_run_probe, item) for item in probes]
+            _wait_futures(futures, timeout=CONTEXT_POOL_DEADLINE_S)
+            results = [
+                fut.result() if fut.done() and not fut.cancelled()
+                else (source, None)
+                for (source, _probe), fut in zip(probes, futures)
+            ]
+        finally:
+            # wait=False: a stuck probe must not delay the caller. Any
+            # still-running probe ends on its own budget.
+            pool.shutdown(wait=False, cancel_futures=True)
         for _source, ctx in results:
             if ctx:
                 parts.append(ctx)
@@ -448,9 +485,22 @@ def _serena_context(
         return None
 
     resolved = []
-    for name in candidates[:top_k]:
+    # The probe starts a fresh MCP server per candidate, so the per-call
+    # timeout alone would multiply by the candidate count. One budget for
+    # the whole probe bounds the worst case.
+    deadline = time.monotonic() + SERENA_PROBE_BUDGET_S
+    for candidate in candidates[:top_k]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.stderr.write(
+                "[context] serena probe budget exhausted "
+                f"({SERENA_PROBE_BUDGET_S}s) — skipping remaining symbols\n"
+            )
+            break
         try:
-            result = find_symbol(name, project_path=repo_path)
+            result = find_symbol(
+                candidate, project_path=repo_path, timeout=remaining
+            )
         except Exception:
             continue
         if result is None:

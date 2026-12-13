@@ -155,6 +155,34 @@ class TestPublicationGuard:
 
     @patch("src.bridge.pr_creator._gh_api")
     @patch("src.bridge.pr_creator._gh")
+    def test_accepted_with_passing_verify_still_publishes(self, mock_gh, mock_api):
+        """Regression guard: the bridge's REAL evidence shape (accepted=True +
+        a passing verify_gate dict with passed/skipped/ran/results/failures)
+        must still reach publication — the fail-closed gate must not over-refuse
+        the shape the bridge actually produces."""
+        url = create_pr_for_issue(
+            _issue(),
+            _task(),
+            "user/test",
+            review_evidence={
+                "accepted": True,
+                "cto_verdict": "PASS",
+                "coo_verdict": "PASS",
+                "combined_score": 90.0,
+            },
+            verify_result={
+                "passed": True,
+                "skipped": False,
+                "ran": 3,
+                "results": [],
+                "failures": [],
+            },
+            dry_run=True,
+        )
+        assert url == "https://github.com/user/test/pull/0"
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
     def test_citation_form_is_reported(self, mock_gh, mock_api, capsys):
         """The entire veto rewrites findings with ``citation``, not file/line."""
         url = create_pr_for_issue(
@@ -171,3 +199,49 @@ class TestPublicationGuard:
         )
         assert url is None
         assert "src/app/main.py:42" in capsys.readouterr().err
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_existing_open_pr_reused_not_duplicated(self, mock_gh, mock_api):
+        """One open PR per issue: a re-run for an issue whose branch already
+        carries an open PR reuses it instead of opening a second (the 57-PR
+        duplicate loop). The open-PR check short-circuits before any creation,
+        so `gh pr create` is never reached."""
+        mock_api.side_effect = [{"number": 0, "state": "open"}, [{"html_url": "https://github.com/user/test/pull/7"}]]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url == "https://github.com/user/test/pull/7"
+        mock_gh.assert_not_called()
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_unverifiable_duplicate_check_refuses(self, mock_gh, mock_api):
+        """Fail-closed: if the duplicate check cannot be completed, refuse
+        rather than risk a second PR. The duplicate check is the second
+        _gh_api call (after issue resolution); a None there means unverifiable."""
+        mock_api.side_effect = [{"number": 0, "state": "open"}, None]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url is None
+        mock_gh.assert_not_called()
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_missing_intake_issue_refuses(self, mock_gh, mock_api, capsys):
+        """Phantom guard: an intake issue that does not resolve (deleted or
+        never existed) must refuse publication before any provider write.
+        Discriminator vs the duplicate check: the refusal message names the
+        issue, not the duplicate check."""
+        mock_api.side_effect = [None]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url is None
+        assert "intake issue does not resolve" in capsys.readouterr().err
+        mock_gh.assert_not_called()
+
+    @patch("src.bridge.pr_creator._gh_api")
+    @patch("src.bridge.pr_creator._gh")
+    def test_closed_intake_issue_refuses(self, mock_gh, mock_api, capsys):
+        """A closed intake issue is not open work — refuse rather than publish
+        against an already-resolved issue."""
+        mock_api.side_effect = [{"number": 7, "state": "closed"}, None]
+        url = create_pr_for_issue(_issue(), _task(), "user/test")
+        assert url is None
+        assert "intake issue does not resolve" in capsys.readouterr().err

@@ -283,9 +283,17 @@ class TestLoraAdapterResolution:
     @patch("src.crew.executor.COMBO_MAP", {"coder": "auto/best-free"})
     def test_lora_call_model_adds_adapter_prefix(self):
         from src.crew.executor import call_model
-        with patch("src.crew.executor._omniroute_call", return_value={
-            "choices": [{"message": {"content": "adapted response"}}],
-        }):
+        # Pin the router. The ACRouter singleton captures its candidate list
+        # from the REAL COMBO_MAP the first time it is constructed (so an
+        # EARLIER test decides the candidates), and it explores 15% of the
+        # time once a context has recorded experience. An "a2a/..." combo
+        # routes to the A2A transport (executor.py:526), which opens a live
+        # socket — that is how this test failed in a full-suite run
+        # (ExecutorError at executor.py:310) while passing in isolation.
+        with patch("src.crew.executor.select_combo", return_value="auto/best-free"), \
+             patch("src.crew.executor._omniroute_call", return_value={
+                 "choices": [{"message": {"content": "adapted response"}}],
+             }) as mock_call:
             with patch("src.crew.executor.API_KEY", "test-key"):
                 result = call_model(
                     "lora-python-testing",
@@ -293,6 +301,13 @@ class TestLoraAdapterResolution:
                     system_prompt="You are a coder.",
                 )
                 assert result == "adapted response"
+                combo = mock_call.call_args[0][0]
+                messages = mock_call.call_args[0][1]
+                # The LoRA key must resolve to the BASE model, not the
+                # "lora-..." key, and the adapter prefix must reach the model.
+                assert combo == "auto/best-free"
+                assert "[ACTIVATE ADAPTER: python-testing]" in messages[0]["content"]
+                assert messages[1]["content"] == "Write a test"
 
 
 # ── director.py integration ────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ Run: python -m pytest tests/test_heuristic_scorer.py -v
 """
 
 import pytest
+import time
 
 from src.sensors.heuristic_scorer import HeuristicScorer
 
@@ -92,3 +93,44 @@ class TestHeuristicScorerWeights:
         )
         result = scorer.score(code, context)
         assert result > 60.0
+
+
+class TestHeuristicScorerFileRefs:
+    """The reference extractor must stay linear on long inputs.
+
+    It used to run ten ``[\\w./-]+\\.ext`` regexes over the whole text. None
+    of them starts with a literal, so CPython's engine retried every start
+    position and backtracked quadratically: ~8s of CPU for a 10k-character
+    input, which is enough to blow a test-suite timeout under load.
+    """
+
+    def test_extracts_paths_with_extensions(self, scorer):
+        text = "see src/main.py and utils.js plus notes.md and data.json in a/b/c.yaml"
+        refs = scorer._extract_file_refs(text)
+        # Subset, not equality: the extractor has no word-boundary check, so
+        # "data.json" ALSO yields the phantom "data.js". That wart predates
+        # this change and changes scoring, so it is deliberately NOT frozen
+        # here (and not silently "fixed" in a perf change) -- see the bead.
+        for expected in (
+            "src/main.py",
+            "utils.js",
+            "notes.md",
+            "data.json",
+            "a/b/c.yaml",
+        ):
+            assert expected in refs
+
+    def test_extracts_multiple_refs_from_one_path(self, scorer):
+        # The greedy character class spans dots, so "a.py.txt" yields BOTH
+        # "a.py" and "a.py.txt".
+        assert scorer._extract_file_refs("a.py.txt") == {"a.py", "a.py.txt"}
+
+    def test_bare_extension_is_not_a_ref(self, scorer):
+        assert scorer._extract_file_refs("ends with .py") == set()
+
+    def test_large_input_is_scanned_in_linear_time(self, scorer):
+        text = "x" * 20000
+        start = time.monotonic()
+        scorer._extract_file_refs(text)
+        elapsed = time.monotonic() - start
+        assert elapsed < 5.0, f"file-ref scan took {elapsed:.1f}s on 20k chars"

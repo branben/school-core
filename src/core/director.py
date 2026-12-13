@@ -1507,7 +1507,12 @@ def run_task(
                 pass
             return {"status": "blocked", "domain": domain, "difficulty": difficulty,
                     "agent": role, "role_score": route.score or 0.0,
-                    "gate_threshold": GATES.get(difficulty, 0)}
+                    "gate_threshold": GATES.get(difficulty, 0),
+                    # Vocabulary: say WHY the task was blocked. Without this the
+                    # bridge cannot tell "no qualified agent" (not transient —
+                    # retrying cannot create an agent) from a readiness/A2A
+                    # failure, and treats both as retryable infra.
+                    "blocked_reason": "no_eligible_agent"}
         role_score = route.score or 0.0
 
     # Readiness check. On low confidence, escalate to the A2A fallback

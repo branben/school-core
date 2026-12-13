@@ -14,7 +14,9 @@
     <key>ProgramArguments</key>
     <array>
         <string>/Users/brandonbennett/school-core/.venv/bin/python</string>
-        <string>/Users/brandonbennett/school-core/worktree_gc.py</string>
+        <string>/Users/brandonbennett/school-core/src/tools/worktree_gc.py</string>
+        <string>--repos</string>
+        <string>/Users/brandonbennett/school-core</string>
         <string>--apply</string>
         <string>--quiet</string>
     </array>
