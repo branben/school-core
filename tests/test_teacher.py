@@ -1063,5 +1063,97 @@ class TestCloseRegistryCleanup:
         assert any("prune" in c for c in captured)
 
 
+class TestCloseReleasesWorkspaceTerminals:
+    """``close()`` must release the Orca terminals (PTYs) it opened.
+
+    Each teacher workspace runs TWO Orca terminals (``orca worktree ps``
+    showed ``live:2 pty:yes``). Closing only the review terminal's handle
+    leaves the other PTY alive with its cwd inside the workspace, so the
+    workspace can never be reaped: the periodic janitor sees "a live process
+    has cwd inside it" and keeps it forever. Measured 2026-12-12: 20 leaked
+    workspaces, 40 orphaned login shells, the pile growing one run at a time.
+
+    ``close()`` must therefore close EVERY terminal in the workspace
+    (``orca terminal close --worktree path:<p> --all``) before the worktree
+    removal layers run, and must record a NAMED outcome when a step fails
+    instead of swallowing the error.
+    """
+
+    @staticmethod
+    def _orca_calls(mock_mgr):
+        return [
+            c.args[0]
+            for c in mock_mgr._run_orca.call_args_list
+            if isinstance(c.args, tuple) and c.args and isinstance(c.args[0], list)
+        ]
+
+    def test_close_closes_every_terminal_in_the_worktree(
+        self, mock_mgr, teacher_cto
+    ):
+        """All PTYs in the workspace are closed, not just the review handle."""
+        teacher_cto._mgr = mock_mgr
+        teacher_cto.worktree_path = "/tmp/wt/teacher-cto"
+        teacher_cto.close()
+        calls = self._orca_calls(mock_mgr)
+        assert [
+            "terminal", "close", "--worktree", "path:/tmp/wt/teacher-cto", "--all"
+        ] in calls, (
+            "close() must close every Orca terminal in the workspace; got: %r" % (calls,)
+        )
+
+    def test_close_closes_terminals_before_removing_the_worktree(
+        self, mock_mgr, teacher_cto
+    ):
+        """The workspace is not removed while its PTYs are still alive."""
+        teacher_cto._mgr = mock_mgr
+        teacher_cto.worktree_path = "/tmp/wt/teacher-cto"
+        teacher_cto.close()
+        calls = self._orca_calls(mock_mgr)
+        term_i = next(
+            i for i, c in enumerate(calls)
+            if c[:2] == ["terminal", "close"] and "--all" in c
+        )
+        rm_i = next(
+            i for i, c in enumerate(calls)
+            if "worktree" in c and ("remove" in c or "rm" in c)
+        )
+        assert term_i < rm_i, (
+            "terminals must be closed before the worktree is removed; calls=%r" % (calls,)
+        )
+
+    def test_close_records_a_named_failure_when_the_terminal_close_fails(
+        self, mock_mgr, teacher_cto
+    ):
+        """A failed terminal close leaves a named trace, not silence."""
+        teacher_cto._mgr = mock_mgr
+
+        def boom(args, timeout=15):
+            if args[:2] == ["terminal", "close"]:
+                raise Exception("orca terminal close failed")
+            return {}
+
+        mock_mgr._run_orca.side_effect = boom
+        teacher_cto.worktree_path = "/tmp/wt/teacher-cto"
+        teacher_cto.close()  # must not raise
+        assert getattr(teacher_cto, "close_failures", None), (
+            "a failed terminal close must be recorded as a named outcome"
+        )
+        assert any("terminal" in f for f in teacher_cto.close_failures)
+
+    def test_close_records_a_named_failure_when_the_worktree_removal_fails(
+        self, mock_mgr, teacher_cto
+    ):
+        """A failed worktree removal leaves a named trace, not silence."""
+        teacher_cto._mgr = mock_mgr
+
+        def boom(*args, **kwargs):
+            raise Exception("orca reject")
+
+        mock_mgr.close_worktree.side_effect = boom
+        teacher_cto.worktree_path = "/tmp/wt/teacher-cto"
+        teacher_cto.close()  # must not raise
+        assert any("worktree" in f for f in teacher_cto.close_failures)
+
+
 if __name__ == "__main__":
     pass
