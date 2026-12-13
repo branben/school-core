@@ -107,6 +107,35 @@ ACTION_PRUNE = "PRUNE"
 ACTION_REMOVE = "REMOVE"
 ACTION_KEEP = "KEEP"
 
+# ── Ephemeral families (automated scratch worktrees) ─────────────────────────
+#
+# A dispatch creates one worktree per run (teacher review, study plans). Those
+# are scratch BY CONSTRUCTION, so the human MIN_AGE_HOURS grace is the wrong
+# policy for them: it never expires while the app keeps touching the checkout,
+# and the pile grows by one workspace per run. Worktrees in these families are
+# therefore reaped WITHOUT the grace - while EVERY other rail still applies
+# (clean + merged + unattended, never ``--force``). A human's worktree keeps its
+# full grace; only the named families opt out.
+EPHEMERAL_PREFIXES = ("teacher-",)
+EPHEMERAL_MIN_AGE_HOURS = 0.0
+
+
+def is_ephemeral(entry: WorktreeEntry) -> bool:
+    """True for automated per-run scratch worktrees (the named families).
+
+    Matches the directory name OR the branch's last path segment, so a worktree
+    counts even when it carries a fuller branch name (``branben/teacher-cto-...``).
+    """
+    name = Path(entry.path).name
+    branch = (entry.branch or "").rsplit("/", 1)[-1]
+    return name.startswith(EPHEMERAL_PREFIXES) or branch.startswith(EPHEMERAL_PREFIXES)
+
+
+def grace_for(entry: WorktreeEntry, default: float) -> float:
+    """The grace that applies to THIS worktree: the family's short grace for
+    automated scratch, the caller's default for a human's work."""
+    return EPHEMERAL_MIN_AGE_HOURS if is_ephemeral(entry) else default
+
 
 def decide(
     entry: WorktreeEntry,
@@ -279,7 +308,7 @@ def sweep(
                 age_hours=facts["age_hours"],
                 active=facts["active"],
                 git_ok=facts["git_ok"],
-                min_age_hours=min_age_hours,
+                min_age_hours=grace_for(entry, min_age_hours),
             )
         result.decisions.append((entry.path, action, reason))
 
