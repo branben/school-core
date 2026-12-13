@@ -176,6 +176,16 @@ jobs:
       - name: Run live-Orca + OmniRoute integration tests
         run: .venv/bin/python -m pytest -m live tests/test_orca_execution.py -v
 
+      - name: Reap teacher workspaces (cleanup)
+        # Runs even if the integration job fails: a live-Orca test that boots a
+        # teacher leaves a workspace registered in Orca with live login PTYs
+        # inside it, and the periodic janitor keeps every such workspace
+        # ("a live process has cwd inside it") instead of reaping it. Same
+        # rails as the School Loop cleanup step: clean tree, merged into
+        # origin/main, no live worker inside, 30-minute grace, never --force.
+        if: always()
+        run: bash scripts/reap_teacher_workspaces.sh
+
   review-gate:
     name: review-gate
     runs-on: ubuntu-latest
