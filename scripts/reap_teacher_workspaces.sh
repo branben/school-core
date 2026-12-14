@@ -101,7 +101,16 @@ for W in "$WORKSPACE_ROOT"/teacher-*; do
   else
     pointer_dir="$W"
   fi
-  touched=$(stat -f %m "$pointer_dir" 2>/dev/null || echo 0)
+  # Portable mtime: BSD `stat -f %m` (macOS) vs GNU `stat -c %Y` (Linux).
+  # On GNU, `stat -f` means --file-system and prints a `File: "..."` line
+  # instead of a number, which then breaks the arithmetic below under set -u.
+  case "$(uname -s)" in
+    Darwin) touched=$(stat -f %m "$pointer_dir" 2>/dev/null) ;;
+    *) touched=$(stat -c %Y "$pointer_dir" 2>/dev/null) ;;
+  esac
+  # Guard the arithmetic: any non-numeric value falls back to 0 (epoch), the
+  # safe direction for a rail that must never reap a workspace it cannot date.
+  case "$touched" in '' | *[!0-9]*) touched=0 ;; esac
   age_min=$(( ( $(date +%s) - touched ) / 60 ))
   if [ "$age_min" -lt "$GRACE_MINUTES" ]; then
     echo "reap: skip fresh(${age_min}m < ${GRACE_MINUTES}m) $W"
