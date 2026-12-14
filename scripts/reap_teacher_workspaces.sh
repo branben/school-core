@@ -49,9 +49,11 @@ REPO="${REPO_PATH:-$(cd "$(dirname "$0")/.." && pwd)}"
 # used to be ignored (the assignment below clobbered it), so
 # `DRY_RUN=1 bash reap_teacher_workspaces.sh` deleted live workspaces while
 # looking like a preview.
-DRY_RUN="${DRY_RUN:-0}"
+# Lower-case first so ANY truthy spelling is honoured. A mixed-case value such
+# as `YeS` or `TrUe` used to fall through to the removal branch and delete.
+DRY_RUN="$(printf '%s' "${DRY_RUN:-0}" | tr '[:upper:]' '[:lower:]')"
 case "$DRY_RUN" in
-  1 | true | yes | TRUE | True) DRY_RUN=1 ;;
+  1 | true | yes) DRY_RUN=1 ;;
   *) DRY_RUN=0 ;;
 esac
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
@@ -152,6 +154,10 @@ for W in "$WORKSPACE_ROOT"/teacher-*; do
   fi
 done
 
-git -C "$REPO" worktree prune >/dev/null 2>&1 || true
+# Pruning stale worktree admin entries mutates state, so a dry run must not do
+# it -- preview mode deletes nothing, including stale metadata.
+if [ "$DRY_RUN" != "1" ]; then
+  git -C "$REPO" worktree prune >/dev/null 2>&1 || true
+fi
 echo "reap: removed=$removed skipped=$skipped failed=$failed grace=${GRACE_MINUTES}m"
 exit 0

@@ -1,30 +1,39 @@
 """Tests for scripts/reap_teacher_workspaces.sh.
 
 The reaper is destructive by design: it deletes Orca workspaces. These tests
-pin the two properties that make it safe to run unattended:
+pin the properties that make it safe to run unattended:
 
-1. A dry run never deletes. Both spellings must work -- the ``--dry-run``
-   argument and the ``DRY_RUN=1`` environment variable. The environment
-   variable used to be silently ignored, so ``DRY_RUN=1 bash reaper.sh``
-   deleted live workspaces while appearing to be a preview.
+1. A dry run never deletes and never touches Orca. Both spellings must work --
+   the ``--dry-run`` argument and the ``DRY_RUN`` environment variable, in any
+   case. The environment variable used to be silently ignored, so
+   ``DRY_RUN=1 bash reaper.sh`` deleted live workspaces while appearing to be
+   a preview.
 2. The reaper never removes the newest workspace for a teacher role, so a
    cycle that is running right now is never reaped out from under itself.
 
-The tests exercise the real script against a throwaway workspace root, so
-the rails are exercised for real rather than mocked.
+The tests run the real script against a throwaway workspace root, so the rails
+are exercised for real rather than mocked. A fake ``orca`` on PATH records
+every invocation, so a dry-run test can prove the removal path was never
+reached -- rather than inferring it from a directory that happens to still
+exist because a real ``orca`` was absent.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "reap_teacher_workspaces.sh"
+
+# Fixed, DISTINCT timestamps: ``old`` predates ``new`` by one hour, so the
+# "newest" workspace for the role is unambiguous. With equal mtimes ``ls -1dt``
+# tie-breaks on name, not chronology, and the newest-role test proves nothing.
+OLD_TS = 1_600_000_000
+NEW_TS = OLD_TS + 3_600
 
 
 def _git(*args: str, cwd: Path) -> None:
@@ -53,8 +62,9 @@ def _git(*args: str, cwd: Path) -> None:
 def workspace_root(tmp_path: Path) -> Path:
     """A throwaway Orca workspace root holding two teacher workspaces.
 
-    ``teacher-cto-old`` is older than ``teacher-cto-new``, so ``old`` is the
-    one a reaper is allowed to remove and ``new`` is the one it must keep.
+    ``teacher-cto-old`` is an hour older than ``teacher-cto-new``, so ``old``
+    is the one a reaper is allowed to remove and ``new`` is the one it must
+    keep -- unambiguously.
     """
     root = tmp_path / "workspaces"
     root.mkdir()
@@ -67,7 +77,7 @@ def workspace_root(tmp_path: Path) -> Path:
     _git("add", ".", cwd=origin)
     _git("commit", "-q", "-m", "seed", cwd=origin)
 
-    for name in ("teacher-cto-old", "teacher-cto-new"):
+    for name, ts in (("teacher-cto-old", OLD_TS), ("teacher-cto-new", NEW_TS)):
         ws = root / name
         ws.mkdir()
         _git("init", "-q", "-b", "main", cwd=ws)
@@ -78,22 +88,58 @@ def workspace_root(tmp_path: Path) -> Path:
         _git("remote", "add", "origin", str(origin), cwd=ws)
         _git("fetch", "-q", "origin", cwd=ws)
         _git("reset", "-q", "--hard", "origin/main", cwd=ws)
-        # Rail 4 (grace window) looks at the mtime of the workspace's parent
-        # dir when a .git pointer file is present; age the workspace so it is
-        # well past any grace window.
-        old = 1_600_000_000
-        os.utime(ws, (old, old))
+        # Rail 4 (grace window) looks at the mtime of the workspace dir itself
+        # (a real `git init` leaves a .git DIRECTORY, so pointer_dir == ws).
+        # Age it well past any grace window, with distinct timestamps.
+        os.utime(ws, (ts, ts))
 
     return root
 
 
-def _run_reaper(workspace_root: Path, *args: str, env_extra: dict[str, str] | None = None):
+@pytest.fixture
+def tmp_repo(tmp_path: Path) -> Path:
+    """A throwaway repo for REPO_PATH.
+
+    The reaper runs `git -C "$REPO" worktree prune` after the loop. Pointing
+    REPO_PATH here keeps the tests from mutating the real checkout's worktree
+    admin data.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    (repo / "README.md").write_text("seed\n")
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "seed", cwd=repo)
+    return repo
+
+
+@pytest.fixture
+def orca_stub(tmp_path: Path):
+    """A fake ``orca`` on PATH that records every invocation to a log file.
+
+    Returns ``(bindir, log_path)``. Prepend ``bindir`` to PATH and point
+    ``ORCA_CALL_LOG`` at ``log_path``.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "orca.log"
+    shim = bindir / "orca"
+    shim.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$ORCA_CALL_LOG"\n')
+    shim.chmod(0o755)
+    return bindir, log
+
+
+def _run_reaper(workspace_root, *args, dry_run=None, orca_stub=None, repo_path=REPO_ROOT):
     env = dict(os.environ)
     env["ORCA_WORKSPACE_ROOT"] = str(workspace_root)
     env["REAP_GRACE_MINUTES"] = "0"
-    env["REPO_PATH"] = str(REPO_ROOT)
-    if env_extra:
-        env.update(env_extra)
+    env["REPO_PATH"] = str(repo_path)
+    if orca_stub is not None:
+        bindir, log = orca_stub
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        env["ORCA_CALL_LOG"] = str(log)
+    if dry_run is not None:
+        env["DRY_RUN"] = dry_run
     return subprocess.run(
         ["bash", str(SCRIPT), *args],
         env=env,
@@ -103,53 +149,92 @@ def _run_reaper(workspace_root: Path, *args: str, env_extra: dict[str, str] | No
     )
 
 
-def test_dry_run_env_var_does_not_delete(workspace_root: Path):
+def _decision_lines(stdout: str) -> set[str]:
+    return set(stdout.splitlines())
+
+
+def _assert_orca_untouched(orca_stub) -> None:
+    _, log = orca_stub
+    assert not log.exists(), f"dry run invoked orca: {log.read_text()}"
+
+
+def test_dry_run_env_var_does_not_delete(workspace_root, tmp_repo, orca_stub):
     """DRY_RUN=1 must be honoured -- it used to be silently ignored."""
-    result = _run_reaper(workspace_root, env_extra={"DRY_RUN": "1"})
+    result = _run_reaper(workspace_root, dry_run="1", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
     assert "would remove" in result.stdout, result.stdout
-    assert "removed=" in result.stdout
     # The old workspace must still exist: a dry run deletes nothing.
     assert (workspace_root / "teacher-cto-old").exists()
+    # Stronger than "the dir still exists": Orca must never be invoked. A
+    # fall-through to removal would otherwise hide behind an absent `orca`.
+    _assert_orca_untouched(orca_stub)
 
 
-def test_dry_run_argument_does_not_delete(workspace_root: Path):
-    result = _run_reaper(workspace_root, "--dry-run")
+def test_dry_run_argument_does_not_delete(workspace_root, tmp_repo, orca_stub):
+    result = _run_reaper(workspace_root, "--dry-run", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
     assert "would remove" in result.stdout, result.stdout
     assert (workspace_root / "teacher-cto-old").exists()
+    _assert_orca_untouched(orca_stub)
 
 
-def test_reaper_never_removes_newest_workspace_for_a_role(workspace_root: Path):
+def test_dry_run_mixed_case_value_is_honoured(workspace_root, tmp_repo, orca_stub):
+    """A truthy value in ANY case must preview, never remove."""
+    result = _run_reaper(workspace_root, dry_run="YeS", orca_stub=orca_stub, repo_path=tmp_repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "would remove" in result.stdout, result.stdout
+    assert (workspace_root / "teacher-cto-old").exists()
+    _assert_orca_untouched(orca_stub)
+
+
+def test_reaper_never_removes_newest_workspace_for_a_role(workspace_root, tmp_repo, orca_stub):
     """The workspace belonging to the cycle running right now is kept.
 
-    Removal itself goes through Orca's CLI, which is not available in a test
-    environment, so this asserts on the decision the script prints rather
-    than on the filesystem: the newest workspace for the role must be
-    reported as skipped, never as removed.
+    Asserts the COMPLETE decision line for each workspace, so an inverted
+    decision (skip old, remove new) cannot satisfy the test.
     """
-    result = _run_reaper(workspace_root, "--dry-run")
+    result = _run_reaper(workspace_root, "--dry-run", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
-    assert "skip newest-in-role" in result.stdout, result.stdout
-    assert "teacher-cto-new" in result.stdout, result.stdout
-    assert "would remove" in result.stdout, result.stdout
-    assert "teacher-cto-old" in result.stdout, result.stdout
+    lines = _decision_lines(result.stdout)
+    assert f"reap: skip newest-in-role {workspace_root / 'teacher-cto-new'}" in lines
+    assert f"reap: would remove {workspace_root / 'teacher-cto-old'}" in lines
+    assert f"reap: would remove {workspace_root / 'teacher-cto-new'}" not in lines
+    _assert_orca_untouched(orca_stub)
 
 
-def test_reaper_always_exits_zero(workspace_root: Path):
+def test_real_run_drives_orca_to_remove(workspace_root, tmp_repo, orca_stub):
+    """The negative dry-run assertions are only meaningful if the removal path
+    really does call Orca when it is NOT a dry run."""
+    result = _run_reaper(workspace_root, orca_stub=orca_stub, repo_path=tmp_repo)
+
+    assert result.returncode == 0, result.stderr
+    calls = orca_stub[1].read_text()
+    assert "terminal close" in calls, calls
+    assert "worktree rm" in calls, calls
+    assert str(workspace_root / "teacher-cto-old") in calls, calls
+
+
+def test_reaper_always_exits_zero(workspace_root, tmp_repo, orca_stub):
     """The reaper is advisory cleanup; it must never fail a cycle."""
-    result = _run_reaper(workspace_root, "--dry-run")
+    result = _run_reaper(workspace_root, "--dry-run", orca_stub=orca_stub, repo_path=tmp_repo)
     assert result.returncode == 0, result.stderr
 
 
-def test_script_documents_both_dry_run_spellings():
-    """The usage line must name the env var, or the trap is undocumented."""
+def test_usage_header_documents_both_dry_run_spellings():
+    """The USAGE HEADER must name the env var, or the trap is undocumented.
+
+    Scoped to the header block (everything before `set -uo pipefail`): the
+    implementation comments and the argument check contain `--dry-run` too, so
+    scanning the whole file would pass even if the header dropped it.
+    """
     body = SCRIPT.read_text()
-    assert "DRY_RUN" in body
-    assert "--dry-run" in body
+    header = body.split("set -uo pipefail", 1)[0]
+    assert "DRY_RUN" in header
+    assert "--dry-run" in header
 
 
 def test_script_is_syntactically_valid():
