@@ -33,14 +33,27 @@
 #      desyncs Orca's registry from disk.
 #
 # Usage:  scripts/reap_teacher_workspaces.sh [--dry-run]
-# Env:    REAP_GRACE_MINUTES (default 30), ORCA_WORKSPACE_ROOT
+# Env:    REAP_GRACE_MINUTES (default 30), ORCA_WORKSPACE_ROOT,
+#         REPO_PATH, DRY_RUN (1 = preview, deletes nothing)
+#
+# DRY_RUN=1 and --dry-run are equivalent: both print what WOULD be removed
+# and delete nothing.
 # Exit:   0 always (advisory cleanup; it must never fail a cycle).
 set -uo pipefail
 
 GRACE_MINUTES="${REAP_GRACE_MINUTES:-30}"
 WORKSPACE_ROOT="${ORCA_WORKSPACE_ROOT:-$HOME/orca/workspaces/school-core}"
 REPO="${REPO_PATH:-$(cd "$(dirname "$0")/.." && pwd)}"
-DRY_RUN=0
+# Dry run selects a preview that deletes nothing. BOTH spellings are honoured:
+# the DRY_RUN=1 environment variable and the --dry-run argument. The env var
+# used to be ignored (the assignment below clobbered it), so
+# `DRY_RUN=1 bash reap_teacher_workspaces.sh` deleted live workspaces while
+# looking like a preview.
+DRY_RUN="${DRY_RUN:-0}"
+case "$DRY_RUN" in
+  1 | true | yes | TRUE | True) DRY_RUN=1 ;;
+  *) DRY_RUN=0 ;;
+esac
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 
 removed=0
