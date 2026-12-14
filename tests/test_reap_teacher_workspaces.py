@@ -28,8 +28,24 @@ SCRIPT = REPO_ROOT / "scripts" / "reap_teacher_workspaces.sh"
 
 
 def _git(*args: str, cwd: Path) -> None:
+    # Supply an explicit identity and disable signing: a CI runner has no
+    # global user.email/user.name and no signing key, so a bare `git commit`
+    # fails with exit status 128. Tests must not depend on ambient git config.
     subprocess.run(
-        ["git", *args], cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        [
+            "git",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=cwd,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
 
 
