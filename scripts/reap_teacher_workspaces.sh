@@ -110,9 +110,16 @@ for W in "$WORKSPACE_ROOT"/teacher-*; do
     Darwin) touched=$(stat -f %m "$pointer_dir" 2>/dev/null) ;;
     *) touched=$(stat -c %Y "$pointer_dir" 2>/dev/null) ;;
   esac
-  # Guard the arithmetic: any non-numeric value falls back to 0 (epoch), the
-  # safe direction for a rail that must never reap a workspace it cannot date.
-  case "$touched" in '' | *[!0-9]*) touched=0 ;; esac
+  # Fail CLOSED: if the mtime cannot be read as a number we do not know the
+  # workspace's age, so it is NOT eligible for removal. Substituting 0 would
+  # make an undated workspace look epoch-old and let it pass the grace rail.
+  case "$touched" in
+    '' | *[!0-9]*)
+      echo "reap: skip undated $W"
+      skipped=$((skipped + 1))
+      continue
+      ;;
+  esac
   age_min=$(( ( $(date +%s) - touched ) / 60 ))
   if [ "$age_min" -lt "$GRACE_MINUTES" ]; then
     echo "reap: skip fresh(${age_min}m < ${GRACE_MINUTES}m) $W"

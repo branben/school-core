@@ -10,6 +10,8 @@ pin the properties that make it safe to run unattended:
    a preview.
 2. The reaper never removes the newest workspace for a teacher role, so a
    cycle that is running right now is never reaped out from under itself.
+3. A workspace whose age cannot be determined is skipped, never removed: the
+   grace rail fails CLOSED.
 
 The tests run the real script against a throwaway workspace root, so the rails
 are exercised for real rather than mocked. A fake ``orca`` on PATH records
@@ -56,6 +58,12 @@ def _git(*args: str, cwd: Path) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def _write_shim(path: Path, body: str) -> Path:
+    path.write_text(body)
+    path.chmod(0o755)
+    return path
 
 
 @pytest.fixture
@@ -123,23 +131,36 @@ def orca_stub(tmp_path: Path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "orca.log"
-    shim = bindir / "orca"
-    shim.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$ORCA_CALL_LOG"\n')
-    shim.chmod(0o755)
+    _write_shim(bindir / "orca", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$ORCA_CALL_LOG"\n')
     return bindir, log
 
 
-def _run_reaper(workspace_root, *args, dry_run=None, orca_stub=None, repo_path=REPO_ROOT):
+def _run_reaper(
+    workspace_root,
+    *args,
+    dry_run=None,
+    orca_stub=None,
+    repo_path=REPO_ROOT,
+    path_prepend=(),
+):
     env = dict(os.environ)
     env["ORCA_WORKSPACE_ROOT"] = str(workspace_root)
     env["REAP_GRACE_MINUTES"] = "0"
     env["REPO_PATH"] = str(repo_path)
+    # Set DRY_RUN EXPLICITLY in every case: leaving it unset would let an
+    # inherited truthy DRY_RUN from the ambient environment leak into the
+    # non-dry-run tests and silently turn them into previews.
+    env["DRY_RUN"] = dry_run if dry_run is not None else "0"
+
+    prepend: list[str] = []
     if orca_stub is not None:
         bindir, log = orca_stub
-        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        prepend.append(str(bindir))
         env["ORCA_CALL_LOG"] = str(log)
-    if dry_run is not None:
-        env["DRY_RUN"] = dry_run
+    prepend.extend(str(p) for p in path_prepend)
+    if prepend:
+        env["PATH"] = ":".join(prepend) + ":" + env.get("PATH", "")
+
     return subprocess.run(
         ["bash", str(SCRIPT), *args],
         env=env,
@@ -158,12 +179,21 @@ def _assert_orca_untouched(orca_stub) -> None:
     assert not log.exists(), f"dry run invoked orca: {log.read_text()}"
 
 
+def _assert_old_previewed_and_new_kept(workspace_root, stdout: str) -> None:
+    """The complete decision lines: WHICH workspace is previewed and which is
+    kept. Substring checks would pass on an inverted decision."""
+    lines = _decision_lines(stdout)
+    assert f"reap: would remove {workspace_root / 'teacher-cto-old'}" in lines, stdout
+    assert f"reap: would remove {workspace_root / 'teacher-cto-new'}" not in lines, stdout
+    assert f"reap: skip newest-in-role {workspace_root / 'teacher-cto-new'}" in lines, stdout
+
+
 def test_dry_run_env_var_does_not_delete(workspace_root, tmp_repo, orca_stub):
     """DRY_RUN=1 must be honoured -- it used to be silently ignored."""
     result = _run_reaper(workspace_root, dry_run="1", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
-    assert "would remove" in result.stdout, result.stdout
+    _assert_old_previewed_and_new_kept(workspace_root, result.stdout)
     # The old workspace must still exist: a dry run deletes nothing.
     assert (workspace_root / "teacher-cto-old").exists()
     # Stronger than "the dir still exists": Orca must never be invoked. A
@@ -175,7 +205,7 @@ def test_dry_run_argument_does_not_delete(workspace_root, tmp_repo, orca_stub):
     result = _run_reaper(workspace_root, "--dry-run", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
-    assert "would remove" in result.stdout, result.stdout
+    _assert_old_previewed_and_new_kept(workspace_root, result.stdout)
     assert (workspace_root / "teacher-cto-old").exists()
     _assert_orca_untouched(orca_stub)
 
@@ -185,24 +215,39 @@ def test_dry_run_mixed_case_value_is_honoured(workspace_root, tmp_repo, orca_stu
     result = _run_reaper(workspace_root, dry_run="YeS", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
-    assert "would remove" in result.stdout, result.stdout
+    _assert_old_previewed_and_new_kept(workspace_root, result.stdout)
     assert (workspace_root / "teacher-cto-old").exists()
     _assert_orca_untouched(orca_stub)
 
 
 def test_reaper_never_removes_newest_workspace_for_a_role(workspace_root, tmp_repo, orca_stub):
-    """The workspace belonging to the cycle running right now is kept.
-
-    Asserts the COMPLETE decision line for each workspace, so an inverted
-    decision (skip old, remove new) cannot satisfy the test.
-    """
+    """The workspace belonging to the cycle running right now is kept."""
     result = _run_reaper(workspace_root, "--dry-run", orca_stub=orca_stub, repo_path=tmp_repo)
 
     assert result.returncode == 0, result.stderr
-    lines = _decision_lines(result.stdout)
-    assert f"reap: skip newest-in-role {workspace_root / 'teacher-cto-new'}" in lines
-    assert f"reap: would remove {workspace_root / 'teacher-cto-old'}" in lines
-    assert f"reap: would remove {workspace_root / 'teacher-cto-new'}" not in lines
+    _assert_old_previewed_and_new_kept(workspace_root, result.stdout)
+    _assert_orca_untouched(orca_stub)
+
+
+def test_undated_workspace_is_skipped_not_removed(workspace_root, tmp_repo, orca_stub, tmp_path):
+    """A workspace whose age cannot be determined must never be reaped.
+
+    Fail-open here would be a silent deletion: an unreadable mtime must make
+    the workspace ineligible, not epoch-old.
+    """
+    bad_bin = tmp_path / "badstat"
+    bad_bin.mkdir()
+    _write_shim(bad_bin / "stat", '#!/usr/bin/env bash\necho "not-a-number"\n')
+
+    result = _run_reaper(
+        workspace_root, orca_stub=orca_stub, repo_path=tmp_repo, path_prepend=[bad_bin]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f"reap: skip undated {workspace_root / 'teacher-cto-old'}" in _decision_lines(
+        result.stdout
+    ), result.stdout
+    assert (workspace_root / "teacher-cto-old").exists()
     _assert_orca_untouched(orca_stub)
 
 
