@@ -1050,13 +1050,24 @@ def _get_threshold(domain: str, difficulty: str) -> float:
     return float(thresholds.get(difficulty, 0))
 
 
+# Readiness probe budget (seconds). See _check_readiness for the measurement
+# behind this number.
+_READINESS_TIMEOUT_SECONDS = 30
+
+
 def _check_readiness(agent: str, domain: str, difficulty: str, prompt: str) -> float:
     readiness_prompt = (
         "On a scale of 1-10, how confident are you that you can solve this issue? "
         "Reply with only a number."
     )
+    # The probe must give a live model a fair chance. Measured 2026-12-15 on
+    # this 16 GiB host: gateway latency ranged 0.8s-21s under load (macOS
+    # media analysis alone pegged all cores), and a 10s timeout turned a
+    # healthy pool into confidence 0.0 -> "coder not ready" -> escalate to a
+    # dead A2A fallback. 30s still fails fast on a genuinely dead pool
+    # (an expired credential is rejected in ~0.1s).
     try:
-        response = call_model(agent, readiness_prompt, timeout=10)
+        response = call_model(agent, readiness_prompt, timeout=_READINESS_TIMEOUT_SECONDS)
         match = re.search(r"(\d+(?:\.\d+)?)", response.strip())
         if not match:
             return 0.0

@@ -30,11 +30,38 @@ COMBO_MAP = {
     "agy/gemini-3.5-flash-high": "agy/gemini-3.5-flash-high",
     "agy/claude-sonnet-4-6": "agy/claude-sonnet-4-6",
     "mistral/mistral-small-latest": "mistral/mistral-small-latest",
-    "coder": "mistral/codestral-latest",
+    # The coder must point at a pool that actually answers. Measured 2026-12-15:
+    # every mistral/gemini/agy/nvidia credential in OmniRoute was expired
+    # (401), and the openrouter key can only afford ~2130 of the 4096 tokens
+    # school-core requests (402 "requires more credits"). The openrouter AUTO
+    # alias answers in 1.0-2.7s, codes correctly, and clears the medium
+    # readiness gate (>=5) in 4/6 samples -- the free alias cleared it 1/3.
+    "coder": "openrouter/auto",
     # A2A fallback (agent-to-agent protocol)
     "openhands": "a2a/antigravity",
     "a2a-agent": "a2a/antigravity",
 }
+
+def _combo_env_key(role: str) -> str:
+    """Env var that pins a role's combo, e.g. ``SCHOOL_COMBO_CODER``."""
+    return "SCHOOL_COMBO_" + role.upper().replace("-", "_")
+
+
+def combo_override(role: str) -> str:
+    """Operator pin for a role's combo (env-only, like OMNIROUTE_API_KEY).
+
+    An override beats the ACRouter's learned experience on purpose: a provider
+    that was healthy when the experience was recorded can die later (expired
+    credential), and the router would otherwise keep steering every task to
+    it -- the coder was pinned to a dead mistral pool for 2116 recorded trials.
+    """
+    return os.environ.get(_combo_env_key(role), "").strip()
+
+
+def resolve_combo(role: str) -> Optional[str]:
+    """The combo a role should actually use: env override, else the static map."""
+    return combo_override(role) or COMBO_MAP.get(role)
+
 
 def filter_healthy_combos(combos: list[str]) -> list[str]:
     """Filter out combos known to be retired/unhealthy.
@@ -94,8 +121,8 @@ def _get_router():
         from src.core.router_experience import RouterExperience, combo_candidates_from
 
         _ROUTER = RouterExperience(
-            candidates=combo_candidates_from(COMBO_MAP),
-            default_resolver=lambda agent: COMBO_MAP.get(agent),
+            candidates=filter_healthy_combos(combo_candidates_from(COMBO_MAP)),
+            default_resolver=lambda agent: resolve_combo(agent),
             file_path=_ROUTER_PATH,
             exploration_rate=float(_os.environ.get("ROUTER_EXPLORATION_RATE", "0.15")),
         )
@@ -114,7 +141,9 @@ def select_combo(agent_name: str, tool_augmented: bool = False) -> str:
             separate experience track so blind and tool-augmented data
             don't contaminate each other.
     """
-    combo = _get_router().select_combo(agent_name, tool_augmented=tool_augmented)
+    override = combo_override(agent_name)
+    # An operator pin beats the learned router (see combo_override).
+    combo = override or _get_router().select_combo(agent_name, tool_augmented=tool_augmented)
     _LAST_SELECTED_COMBO[agent_name] = combo
     # Track whether this selection was tool-augmented for outcome recording.
     _LAST_TOOL_AUGMENTED[agent_name] = tool_augmented
