@@ -30,11 +30,40 @@ from src.crew import executor
 LIVE_CODER_COMBOS = {"openrouter/auto"}
 
 
+class _RouterPreferringAnotherCombo:
+    """Stand-in router whose learned experience points at a DIFFERENT combo."""
+
+    def select_combo(self, agent_name, tool_augmented=False):
+        return "learned/experience-combo"
+
+
 def test_coder_combo_env_override_beats_the_router(monkeypatch):
-    """SCHOOL_COMBO_CODER must win over both COMBO_MAP and ACRouter experience."""
-    monkeypatch.setenv("SCHOOL_COMBO_CODER", "openrouter/auto")
-    assert executor.select_combo("coder") == "openrouter/auto"
-    assert executor.resolve_combo("coder") == "openrouter/auto"
+    """SCHOOL_COMBO_CODER must win over both COMBO_MAP and ACRouter experience.
+
+    The pin is deliberately a value that differs from the static default AND
+    from what the router would pick. When this test was first written the pin
+    equalled the new COMBO_MAP default, so it passed whether or not the
+    override was honoured at all -- a green test that proved nothing.
+    """
+    pinned = "auto/best-coding"
+    assert pinned != executor.COMBO_MAP["coder"], (
+        "the pin must differ from the static default or this test proves nothing"
+    )
+    monkeypatch.setattr(executor, "_get_router", lambda: _RouterPreferringAnotherCombo())
+    monkeypatch.setenv("SCHOOL_COMBO_CODER", pinned)
+    assert executor.select_combo("coder") == pinned
+    assert executor.resolve_combo("coder") == pinned
+
+
+def test_without_override_the_learned_router_is_consulted(monkeypatch):
+    """Counter-test: with no pin, the router's learned choice is used.
+
+    This is the falsifying half -- it fails if the override leaks into the
+    unpinned path, which the test above cannot detect on its own.
+    """
+    monkeypatch.setattr(executor, "_get_router", lambda: _RouterPreferringAnotherCombo())
+    monkeypatch.delenv("SCHOOL_COMBO_CODER", raising=False)
+    assert executor.select_combo("coder") == "learned/experience-combo"
 
 
 def test_without_override_the_static_map_is_used(monkeypatch):
