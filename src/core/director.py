@@ -24,6 +24,14 @@ from src.core.scoring import ScoreStore, GATES
 from src.core.routing import route_task
 from src.crew.sleep_state import execute_sleep, execute_wake
 from src.crew.executor import call_model, COMBO_MAP, get_role_for_domain
+from src.crew.openhands_cloud import (
+    OpenHandsCloudBlocked,
+    OpenHandsCloudClient,
+    OpenHandsCloudError,
+    OpenHandsCloudRequest,
+    openhands_cloud_available,
+    openhands_cloud_repo as _openhands_cloud_repo,
+)
 from src.sensors.trajectory import capture_trajectory, trajectories_for_training, list_trajectories as _list_trajectories
 from src.tools.engram_adapter import engram_available
 from training.lora_pipeline import has_adapter
@@ -2043,13 +2051,48 @@ def _resolve_repo_path(
     return None
 
 
-def _try_a2a_fallback(primary_role, prompt, system_prompt=None):
-    """Attempt the A2A fallback (openhands) for a low-confidence/primary failure.
+def _try_openhands_cloud(prompt, system_prompt=None):
+    """Run the escalation on OpenHands Cloud, if a key is configured.
 
-    Returns ``(role, response, error, escalated)`` on success, or ``None`` if
-    openhands is not available. ``escalated`` is True so callers can flag the
-    escalation in their result.
+    Off the critical path by design: this is only reached *after* the primary
+    role failed (or was not ready). With no ``OPENHANDS_API_KEY`` it returns
+    ``None`` immediately, so the local crew and the A2A path are unaffected.
+
+    Returns ``(role, response, error, escalated)`` like ``_try_a2a_fallback``,
+    or ``None`` when the cloud backend is unavailable or errored. The response
+    is a one-line summary the caller can log; the cloud agent's diff and pull
+    request are proposals that still have to pass school-core's review spine.
     """
+    if not openhands_cloud_available():
+        return None
+    task = prompt if not system_prompt else f"{system_prompt}\n\n{prompt}"
+    try:
+        client = OpenHandsCloudClient(os.environ.get("OPENHANDS_API_KEY", ""))
+        result = client.run(
+            OpenHandsCloudRequest(task=task, repository=_openhands_cloud_repo())
+        )
+    except OpenHandsCloudBlocked as e:
+        sys.stderr.write(f"[director] OpenHands Cloud blocked: {e}\n")
+        return None
+    except OpenHandsCloudError as e:
+        sys.stderr.write(f"[director] OpenHands Cloud escalation failed: {e}\n")
+        return None
+    except Exception as e:  # never let the escalation path crash a run
+        sys.stderr.write(f"[director] OpenHands Cloud escalation error: {e}\n")
+        return None
+    return ("openhands-cloud", result.summary(), None, True)
+
+
+def _try_a2a_fallback(primary_role, prompt, system_prompt=None):
+    """Attempt the escalation fallback for a low-confidence/primary failure.
+
+    Order: OpenHands Cloud (when keyed) first, then the local A2A path.
+    Returns ``(role, response, error, escalated)`` on success, or ``None`` if
+    neither is available. ``escalated`` is True so callers can flag it.
+    """
+    cloud = _try_openhands_cloud(prompt, system_prompt)
+    if cloud is not None:
+        return cloud
     if "openhands" not in COMBO_MAP:
         return None
     try:
