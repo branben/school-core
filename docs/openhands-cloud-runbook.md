@@ -95,8 +95,15 @@ POST /api/v1/app-conversations/<app_conversation_id>/send-message
 
 Notes measured the hard way:
 
+- **The `?ids=` poll endpoints return a JSON *array*, not an object** — both
+  `/start-tasks?ids=` and `/app-conversations?ids=` respond with `[{...}]`
+  (see the shapes above). The adapter tolerates a bare dict or an `items` array,
+  but the live API returns arrays; don't model the meaner shape as a dict.
 - The start task lives **only** on the `start-tasks` endpoint; the conversation's own state
   is read via `?ids=` (the bare `/api/v1/app-conversations/<id>` path returns the SPA HTML).
+- `git/changes` is also a JSON **array** of `{status, path}` entries. A non-array
+  payload should be treated as an API failure, not as "no changes" — the adapter
+  fails closed on that.
 - Two fields matter: **`execution_status`** (is the run over?) and **`pull_requests`**
   (what to review). Babysit those, not the prose.
 - `GET /api/v1/git/repositories/search` lists the repos the key can see — the API key

@@ -43,6 +43,7 @@ from typing import Any, Callable, Optional, Protocol
 __all__ = [
     "OpenHandsCloudBlocked",
     "OpenHandsCloudError",
+    "OpenHandsCloudRunAccepted",
     "OpenHandsCloudRequest",
     "OpenHandsCloudResult",
     "OpenHandsCloudTransport",
@@ -73,6 +74,15 @@ class OpenHandsCloudError(RuntimeError):
     """The cloud API was reachable but the request failed or ended badly."""
 
 
+class OpenHandsCloudRunAccepted(OpenHandsCloudError):
+    """The backend accepted the work, but the result could not be read back.
+
+    Distinct from ``OpenHandsCloudError`` so callers can tell "nothing
+    started" (safe to fall through to another backend) from "work is in
+    flight on the cloud" (starting another backend would duplicate it).
+    """
+
+
 def openhands_cloud_available() -> bool:
     """True when an OpenHands Cloud API key is present in the environment."""
     return bool(os.environ.get("OPENHANDS_API_KEY", "").strip())
@@ -100,12 +110,26 @@ class OpenHandsCloudTransport(Protocol):
         ...
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Raise on any 3xx so the manually-supplied ``Authorization`` header is
+    never replayed to a different origin (UrllibTransport)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
 class UrllibTransport:
-    """Real transport: standard-library only, Bearer auth from the key."""
+    """Real transport: standard-library only, Bearer auth from the key.
+
+    Redirects are deliberately refused, not followed: ``urlopen`` would
+    otherwise replay the ``Authorization: Bearer`` header to whatever origin
+    the 3xx points at, handing the account key to a third party.
+    """
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL) -> None:
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
 
     def request(
         self, method: str, path: str, body: Optional[dict] = None, timeout: float = 60
@@ -123,7 +147,7 @@ class UrllibTransport:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._opener.open(req, timeout=timeout) as resp:
                 return resp.status, resp.read().decode(errors="ignore")
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors="ignore")
@@ -173,6 +197,42 @@ class OpenHandsCloudResult:
             f"{self.execution_status}, {len(self.changes)} file(s) changed, "
             f"PR: {prs}"
         )
+
+    def proposal_text(self, diffs: Optional[dict] = None, diff_cap: int = 12000) -> str:
+        """A reviewable description of the cloud proposal.
+
+        The review spine judges *this* text, so it must carry the actual work
+        (changed files, bounded diffs, PR links), not just a status line.
+        """
+        parts = [self.summary()]
+        changed = list(self.changes or [])
+        parts.append(
+            "changed files ({}):\n{}".format(
+                len(changed),
+                "\n".join(
+                    f"  {ch.get('status', '?')}: {ch.get('path', '')}" for ch in changed
+                ),
+            )
+        )
+        if diffs:
+            budget = diff_cap
+            chunks = []
+            for ch in changed:
+                diff = (diffs or {}).get(ch.get("path", "")) or ""
+                if not diff or budget <= 0:
+                    continue
+                chunks.append(f"--- {ch.get('path')} ---\n{diff[:budget]}")
+                budget -= len(diff)
+            if chunks:
+                parts.append("diff (bounded):\n" + "\n".join(chunks))
+        if self.pull_requests:
+            links = [
+                pr.get("html_url") or f"#{pr.get('number')}" for pr in self.pull_requests
+            ]
+            parts.append("pull requests: " + ", ".join(links))
+        if self.cost_usd is not None:
+            parts.append(f"cost_usd: {self.cost_usd}")
+        return "\n".join(parts)
 
 
 class OpenHandsCloudClient:
@@ -276,7 +336,27 @@ class OpenHandsCloudClient:
             data = json.loads(body)
         except json.JSONDecodeError as e:
             raise OpenHandsCloudError(f"git/changes: invalid JSON: {e}") from e
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            # Fail closed: a wrong-shaped 200 is a response failure, not an
+            # empty success. Reporting "no changes" here would hide the break.
+            raise OpenHandsCloudError(
+                f"git/changes returned an unexpected payload (expected a list): {str(data)[:200]}"
+            )
+        return data
+
+    def get_diff(self, conversation_id: str, path: str) -> str:
+        """The unified diff for one changed path (empty string when unchanged)."""
+        from urllib.parse import quote
+
+        status, body = self._transport.request(
+            "GET",
+            f"/api/v1/app-conversations/{conversation_id}/git/diff?path={quote(path)}",
+            None,
+            timeout=30,
+        )
+        if status != 200:
+            raise OpenHandsCloudError(f"git/diff failed (HTTP {status}): {body[:200]}")
+        return body
 
     # ------------------------------------------------------------- state machine
 
@@ -319,7 +399,13 @@ class OpenHandsCloudClient:
     # ------------------------------------------------------------- entry point
 
     def run(self, request: OpenHandsCloudRequest) -> OpenHandsCloudResult:
-        """Start a conversation and block until it finishes, then report."""
+        """Start a conversation and block until it finishes, then report.
+
+        Once the API accepts the work, any failure to read the result back is
+        raised as ``OpenHandsCloudRunAccepted`` (a subclass of
+        ``OpenHandsCloudError``) so the caller can tell "nothing started"
+        from "work is in flight on the cloud; do not duplicate it".
+        """
         started = self.start(request)
         task_id = started.get("id")
         if not task_id:
@@ -335,11 +421,16 @@ class OpenHandsCloudClient:
             if request.run_timeout_seconds is None
             else request.run_timeout_seconds
         )
-        conv_id = started.get("app_conversation_id") or self._wait_for_ready(
-            str(task_id), start_timeout
-        )
-        conv = self._wait_for_completion(str(conv_id), run_timeout)
-        changes = self.get_changes(str(conv_id))
+        try:
+            conv_id = started.get("app_conversation_id") or self._wait_for_ready(
+                str(task_id), start_timeout
+            )
+            conv = self._wait_for_completion(str(conv_id), run_timeout)
+            changes = self.get_changes(str(conv_id))
+        except OpenHandsCloudRunAccepted:
+            raise
+        except OpenHandsCloudError as e:
+            raise OpenHandsCloudRunAccepted(str(e)) from e
 
         metrics = conv.get("metrics") or {}
         pull_requests = conv.get("pull_requests") or []

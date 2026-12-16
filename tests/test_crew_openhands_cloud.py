@@ -10,6 +10,7 @@ Run: python -m pytest tests/test_crew_openhands_cloud.py -v
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -52,6 +53,28 @@ def client(routes, *, key="sk-oh-test", **kw):
         monotonic=lambda: 0.0,
         **kw,
     )
+
+
+@pytest.fixture
+def tmp_scores(tmp_path):
+    """Seeded ScoreStore (a real executor role so run_task's validations pass)."""
+    from src.core.scoring import ScoreStore
+
+    scores_file = tmp_path / "scores.json"
+    scores_file.write_text(json.dumps({
+        "coder": {"_default": 55.0, "python-testing": 60.0},
+        "reviewer": {"_default": 50.0, "python-testing": 55.0},
+    }))
+    return ScoreStore(file_path=str(scores_file))
+
+
+@pytest.fixture
+def tmp_escalation_log(tmp_path, monkeypatch):
+    import src.sensors.escalation_log as elog_mod
+
+    log_path = tmp_path / "src.sensors.escalation_log.json"
+    monkeypatch.setattr(elog_mod, "LOG_PATH", log_path)
+    return str(log_path)
 
 
 READY_START = [("GET", "start-tasks", 200, [{"status": "READY", "app_conversation_id": "conv-1"}])]
@@ -194,27 +217,295 @@ def test_director_cloud_fallback_is_off_when_unkeyed(monkeypatch):
     assert director._try_openhands_cloud("prompt", None) is None
 
 
-def test_director_cloud_fallback_returns_escalation_tuple(monkeypatch):
+class _FakeCloudResult:
+    """Minimal stand-in for OpenHandsCloudResult with a reviewable proposal."""
+
+    def __init__(self, conversation_id="conv-9", changes=None, pull_requests=None,
+                 execution_status="finished", cost_usd=0.01, **kw):
+        self.conversation_id = conversation_id
+        self.execution_status = execution_status
+        self.sandbox_status = "RUNNING"
+        self.changes = changes if changes is not None else [
+            {"status": "UPDATED", "path": "src/a.py"},
+        ]
+        self.pull_requests = pull_requests if pull_requests is not None else [
+            {"number": 9, "html_url": "https://github.com/o/r/pull/9"},
+        ]
+        self.cost_usd = cost_usd
+        self.conversation_ui_url = ""
+        self.would_merge = False
+
+    def summary(self):
+        prs = ", ".join(pr.get("html_url") or f"#{pr.get('number')}" for pr in self.pull_requests)
+        return (f"OpenHands Cloud conversation {self.conversation_id}: "
+                f"{self.execution_status}, {len(self.changes)} file(s) changed, PR: {prs}")
+
+    def proposal_text(self, diffs=None, diff_cap=12000):
+        return f"proposal for {self.conversation_id}: diff present={bool(diffs)}"
+
+
+class _FakeCloudClient:
+    def __init__(self, result=None, run_error=None, **kw):
+        self.result = result or _FakeCloudResult()
+        self.run_error = run_error
+        self.calls = []
+
+    def run(self, req):
+        self.calls.append(("run", req.repository, req.task))
+        if self.run_error is not None:
+            raise self.run_error
+        return self.result
+
+    def get_diff(self, conversation_id, path):
+        self.calls.append(("diff", conversation_id, path))
+        return f"--- a/{path}\n+++ b/{path}\n+fixed"
+
+
+@pytest.fixture
+def fake_cloud(monkeypatch):
+    """Patch the director's cloud seam with a scriptable fake."""
     from src.core import director
 
-    class _FakeResult:
-        def summary(self):
-            return "OpenHands Cloud conv-9: finished, PR pull/9"
-
-    class _FakeClient:
-        def __init__(self, *args, **kw):  # real client takes api_key positionally
-            pass
-
-        def run(self, req):
-            return _FakeResult()
-
+    holder = {"client": None}
     monkeypatch.setenv("OPENHANDS_API_KEY", "sk-oh-test")
-    monkeypatch.setattr(director, "OpenHandsCloudClient", _FakeClient, raising=False)
-    monkeypatch.setattr(director, "_openhands_cloud_repo", lambda: "o/r", raising=False)
+
+    def _install(client=None):
+        def _factory(*args, **kw):
+            holder["client"] = client if client is not None else _FakeCloudClient()
+            return holder["client"]
+
+        monkeypatch.setattr(director, "OpenHandsCloudClient", _factory, raising=False)
+        monkeypatch.setattr(director, "_openhands_cloud_repo", lambda: "default/repo", raising=False)
+        return holder
+
+    yield _install
+
+
+def test_director_cloud_fallback_returns_escalation_tuple(fake_cloud):
+    from src.core import director
+
+    fake_cloud()
     out = director._try_openhands_cloud("prompt", None)
     assert out is not None
     role, response, error, escalated = out
     assert role == "openhands-cloud"
     assert escalated is True
     assert error is None
-    assert "conv-9" in response
+    assert "proposal for conv-9" in response
+
+
+def test_director_cloud_fallback_forwards_caller_repo(fake_cloud):
+    """Finding: cloud work targets the wrong repo. The caller's repo must win."""
+    from src.core import director
+
+    holder = fake_cloud()
+    director._try_openhands_cloud("prompt", None, repo="brandon/project-x")
+    run_call = [c for c in holder["client"].calls if c[0] == "run"]
+    assert run_call and run_call[0][1] == "brandon/project-x"
+
+
+def test_director_cloud_fallback_env_repo_when_caller_is_global(fake_cloud, monkeypatch):
+    """When the caller has no concrete repo (the global placeholder), fall back
+    to the env/default repo instead of sending the placeholder literal."""
+    from src.core import director
+
+    holder = fake_cloud()
+    monkeypatch.setattr(director, "_openhands_cloud_repo", lambda: "env/repo", raising=False)
+    director._try_openhands_cloud("prompt", None, repo=director.REPO_GLOBAL)
+    run_call = [c for c in holder["client"].calls if c[0] == "run"]
+    assert run_call and run_call[0][1] == "env/repo"
+
+
+def test_director_cloud_diffs_fed_to_proposal(fake_cloud):
+    """Finding: cloud proposals bypass review. The response the review spine
+    sees must carry the actual changed files (diffs fetched per path)."""
+    from src.core import director
+
+    result = _FakeCloudResult(changes=[
+        {"status": "UPDATED", "path": "src/a.py"},
+        {"status": "UPDATED", "path": "src/b.py"},
+    ])
+    holder = fake_cloud(_FakeCloudClient(result=result))
+    out = director._try_openhands_cloud("prompt", None, repo="o/r")
+    role, response, error, escalated = out
+    assert error is None
+    diffs = [c for c in holder["client"].calls if c[0] == "diff"]
+    assert len(diffs) == 2
+    assert all(path in ("src/a.py", "src/b.py") for _, _, path in diffs)
+
+
+def test_cloud_run_accepted_returns_error_tuple_not_fallback(fake_cloud):
+    """Finding: accepted cloud work runs twice. When the cloud accepted the run
+    but its result is lost, the caller must NOT fall through to local A2A."""
+    from src.core import director
+    from src.crew.openhands_cloud import OpenHandsCloudRunAccepted
+
+    fake_cloud(_FakeCloudClient(run_error=OpenHandsCloudRunAccepted("read failed")))
+    out = director._try_a2a_fallback("coder", "prompt", None, repo="o/r")
+    assert out is not None
+    role, response, error, escalated = out
+    assert role == "openhands-cloud"
+    assert error is not None
+    assert "read failed" in error
+
+
+def test_cloud_absence_falls_through_to_local_a2a(monkeypatch):
+    """No key => the cloud step is None and the local A2A path still answers."""
+    from src.core import director
+
+    monkeypatch.delenv("OPENHANDS_API_KEY", raising=False)
+    monkeypatch.setattr(director, "call_model", lambda *a, **k: "local a2a answer", raising=False)
+    out = director._try_a2a_fallback("coder", "prompt", None, repo="o/r")
+    assert out == ("openhands", "local a2a answer", None, True)
+
+
+# ---------------------------------------------------------------- transport
+
+def test_urllib_transport_does_not_follow_redirects():
+    """High finding: redirect leaks the API key. A 3xx must be refused, never
+    followed with the manual Authorization header toward another origin."""
+    import http.server
+    import threading
+    from src.crew.openhands_cloud import UrllibTransport
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            auth = self.headers.get("Authorization", "")
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/destination")
+                self.end_headers()
+                return
+            seen.append(auth)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "leaked"}')
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        transport = UrllibTransport(api_key="sk-secret-key", base_url=f"http://127.0.0.1:{port}")
+        status, _body = transport.request("GET", "/start", None, timeout=10)
+        assert status == 302, f"expected 302 refusal, got {status}"
+        assert not seen, "the destination must never be reached with the key"
+    finally:
+        server.shutdown()
+
+
+def test_get_changes_wrong_shape_fails_closed():
+    """Medium finding: a wrong-shaped 200 must raise, not read as 'no changes'."""
+    from src.crew.openhands_cloud import OpenHandsCloudClient, OpenHandsCloudError
+
+    routes = [("GET", "git/changes", 200, {"unexpected": "object"})]
+    c = client(routes)
+    with pytest.raises(OpenHandsCloudError):
+        c.get_changes("conv-1")
+
+
+def test_run_accepted_failure_is_distinct():
+    """Finding: accepted cloud work runs twice. Once the start is accepted, a
+    polling timeout must surface as OpenHandsCloudRunAccepted (do not let the
+    caller treat the cloud as 'unavailable' and duplicate the work)."""
+    from src.crew.openhands_cloud import OpenHandsCloudRunAccepted
+
+    routes = START_OK + [("GET", "start-tasks", 200, [{"status": "WAITING_FOR_SANDBOX"}])]
+    c = client(routes, start_timeout_seconds=0)
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+def test_proposal_text_carries_changed_files_and_diff():
+    """The review spine must see the actual proposal, not a status summary."""
+    from src.crew.openhands_cloud import OpenHandsCloudResult
+
+    res = OpenHandsCloudResult(
+        conversation_id="conv-1",
+        execution_status="finished",
+        changes=[{"status": "UPDATED", "path": "src/a.py"}],
+        pull_requests=[{"number": 7, "html_url": "https://github.com/o/r/pull/7"}],
+        cost_usd=0.01,
+    )
+    text = res.proposal_text(diffs={"src/a.py": "--- a/src/a.py\n+++ b/src/a.py\n+FIXED"})
+    assert "src/a.py" in text
+    assert "+FIXED" in text
+    assert "pull/7" in text
+
+
+# ---------------------------------------------------------------- run_task wiring
+
+def test_no_reexecution_after_cloud_escalation(
+    tmp_scores, tmp_escalation_log, fake_cloud
+):
+    """High finding: cloud result is executed again. A successful cloud
+    escalation must BE the result — the student executor is skipped, so the
+    cloud's answer is never overwritten and no second conversation starts.
+
+    This is the RED the guard was built for: with the escalation-accept guard
+    neutralised, the backend role (openhands-cloud) is not in COMBO_MAP, the
+    executor call fails, and the error path starts a SECOND escalation whose
+    answer replaces the first.
+    """
+    from src.core.director import run_task
+
+    fake_cloud(_FakeCloudClient(result=_FakeCloudResult(conversation_id="conv-3")))
+
+    def mock_call_model(agent, prompt, system_prompt=None, timeout=None):
+        if "confident" in prompt.lower():
+            return "1"  # below threshold -> escalate
+        raise AssertionError(
+            f"call_model invoked again for {agent!r} after a successful "
+            f"escalation — re-execution of the task"
+        )
+
+    with patch("src.core.director.call_model", side_effect=mock_call_model):
+        result = run_task(
+            prompt="Write a function",
+            domain="_default",
+            difficulty="diploma",
+            store=tmp_scores,
+            force_agent="coder",
+            skip_review=True,
+        )
+
+    assert result["status"] == "success"
+    assert result["agent"] == "openhands-cloud"
+    assert result["escalation"] is True
+    assert result["escalation_backend"] == "openhands-cloud"
+    assert "proposal for conv-3" in result["response"]
+
+
+def test_ghost_agent_not_scored(tmp_scores, fake_cloud):
+    """Medium finding: ghost agent contaminates routing. An escalation backend
+    without a routable combo must never receive a persisted score."""
+    from src.core.director import run_task
+    from src.sensors.score_finalizer import finalize_score
+
+    fake_cloud(_FakeCloudClient(result=_FakeCloudResult(conversation_id="conv-9")))
+
+    def mock_call_model(agent, prompt, system_prompt=None, timeout=None):
+        if "confident" in prompt.lower():
+            return "1"
+        raise AssertionError(f"re-execution for {agent!r}")
+
+    with patch("src.core.director.call_model", side_effect=mock_call_model):
+        result = run_task(
+            prompt="Write a function",
+            domain="_default",
+            difficulty="diploma",
+            store=tmp_scores,
+            force_agent="coder",
+            skip_review=True,
+        )
+
+    finalize_score(dict(result), task_score=result.get("task_score", 0.0), store=tmp_scores)
+    # The backend must not gain a score entry that route_task could see.
+    assert tmp_scores.get_score("openhands-cloud", "_default") == 0.0
+    assert "openhands-cloud" not in tmp_scores.scores
