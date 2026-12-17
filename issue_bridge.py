@@ -344,13 +344,18 @@ ROUTE_BLOCKED_REASON = "no_eligible_agent"
 ACCEPTED_UNRECONCILED_REASON = "escalation_accepted_unreconciled"
 
 
-def _is_accepted_unreconciled(task_result: Any) -> bool:
-    """True when a task was blocked because an accepted run was not reconciled."""
+def _is_blocked_for_reason(task_result: Any, reason: str) -> bool:
+    """True when a task was blocked with exactly this ``blocked_reason``.
+
+    The reason -- not the bare ``blocked`` status -- decides the remedy: each
+    blocked reason has a different remedy, so the reasons are never conflated
+    and each keeps its own named predicate below.
+    """
     if not isinstance(task_result, dict):
         return False
     return (
         task_result.get("status") == "blocked"
-        and task_result.get("blocked_reason") == ACCEPTED_UNRECONCILED_REASON
+        and task_result.get("blocked_reason") == reason
     )
 
 
@@ -361,12 +366,12 @@ def _is_route_blocked(task_result: Any) -> bool:
     failure and the crew's own recoverable "blocked" do not, so they keep
     their retry-once semantics.
     """
-    if not isinstance(task_result, dict):
-        return False
-    return (
-        task_result.get("status") == "blocked"
-        and task_result.get("blocked_reason") == ROUTE_BLOCKED_REASON
-    )
+    return _is_blocked_for_reason(task_result, ROUTE_BLOCKED_REASON)
+
+
+def _is_accepted_unreconciled(task_result: Any) -> bool:
+    """True when a task was blocked because an accepted run was not reconciled."""
+    return _is_blocked_for_reason(task_result, ACCEPTED_UNRECONCILED_REASON)
 
 
 def _terminal_class_for_recorded_run(record: dict) -> Optional[str]:
