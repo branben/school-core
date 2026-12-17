@@ -19,6 +19,8 @@ from src.crew.openhands_cloud import (
     OpenHandsCloudClient,
     OpenHandsCloudError,
     OpenHandsCloudRequest,
+    OpenHandsCloudRunAccepted,
+    OpenHandsCloudTransportError,
     openhands_cloud_available,
 )
 
@@ -509,3 +511,121 @@ def test_ghost_agent_not_scored(tmp_scores, fake_cloud):
     # The backend must not gain a score entry that route_task could see.
     assert tmp_scores.get_score("openhands-cloud", "_default") == 0.0
     assert "openhands-cloud" not in tmp_scores.scores
+
+
+# ------------------------------------------- start-POST acceptance boundary
+# The word the system was missing: "order placed, being made". A start POST
+# that landed but lost its reply is AMBIGUOUS, not "nothing started". Filing
+# it as plain failure makes the caller retry on another backend -> two runs.
+
+class _RaisingTransport:
+    """A transport whose every request raises the given exception."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def request(self, method, path, body=None, timeout=60):
+        raise self.exc
+
+
+def test_ambiguous_start_post_is_accepted_not_unavailable():
+    """Transport failure on the start POST: the reply was lost, the work may
+    be accepted. Must surface as RunAccepted so the caller does NOT fall
+    through to another backend and duplicate it."""
+    c = OpenHandsCloudClient(
+        api_key="sk-oh-test",
+        base_url="https://app.all-hands.dev",
+        transport=_RaisingTransport(OpenHandsCloudTransportError("timed out")),
+    )
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+def test_start_client_error_is_a_definite_non_acceptance():
+    """A parsed 4xx means the service REFUSED: nothing started, so a plain
+    error (safe to fall through) is the honest word."""
+    routes = [("POST", "/api/v1/app-conversations", 400, {"detail": "bad repo"})]
+    c = client(routes)
+    with pytest.raises(OpenHandsCloudError) as exc:
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+    assert not isinstance(exc.value, OpenHandsCloudRunAccepted)
+    assert "400" in str(exc.value)
+
+
+def test_start_server_error_is_ambiguous_not_a_clean_failure():
+    """A 5xx never told us it refused; treat the outcome as unknown."""
+    routes = [("POST", "/api/v1/app-conversations", 502, "bad gateway")]
+    c = client(routes)
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+def test_start_2xx_without_task_id_is_ambiguous():
+    """2xx but no handle to read the run back: accepted-but-unreadable."""
+    routes = [("POST", "/api/v1/app-conversations", 200, {"status": "WORKING"})]
+    c = client(routes)
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+class _RawTransport:
+    """Returns a raw body, so a malformed 2xx reply can be scripted — the
+    shared FakeTransport always json.dumps()es whatever it is given."""
+
+    def __init__(self, status, body):
+        self.status, self.body = status, body
+
+    def request(self, method, path, body=None, timeout=60):
+        return self.status, self.body
+
+
+def test_start_2xx_with_unreadable_body_is_ambiguous():
+    c = OpenHandsCloudClient(
+        api_key="sk-oh-test",
+        base_url="https://app.all-hands.dev",
+        transport=_RawTransport(200, "{not json"),
+    )
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+def test_start_2xx_with_non_object_body_is_ambiguous():
+    """A 2xx whose body is valid JSON but not an object must not crash the
+    caller with AttributeError — it is the same accepted-but-unreadable state."""
+    c = OpenHandsCloudClient(
+        api_key="sk-oh-test",
+        base_url="https://app.all-hands.dev",
+        transport=_RawTransport(200, '"a bare string"'),
+    )
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+
+
+def test_accepted_but_unread_escalation_is_named_a_block(
+    tmp_scores, tmp_escalation_log, fake_cloud
+):
+    """The director must NAME the accepted-but-unreconciled state instead of
+    filing it as 'error' — 'error' is retried, and the retry would start a
+    second cloud conversation for work that already exists."""
+    from src.core.director import run_task
+
+    fake_cloud(_FakeCloudClient(run_error=OpenHandsCloudRunAccepted("read lost")))
+
+    def mock_call_model(agent, prompt, system_prompt=None, timeout=None):
+        if "confident" in prompt.lower():
+            return "1"  # below threshold -> readiness escalation
+        raise AssertionError(f"re-execution for {agent!r} after an accepted run")
+
+    with patch("src.core.director.call_model", side_effect=mock_call_model):
+        result = run_task(
+            prompt="Write a function",
+            domain="_default",
+            difficulty="diploma",
+            store=tmp_scores,
+            force_agent="coder",
+            skip_review=True,
+        )
+
+    assert result["status"] == "blocked", result
+    assert result["blocked_reason"] == "escalation_accepted_unreconciled"
+    assert result["escalation_backend"] == "openhands-cloud"

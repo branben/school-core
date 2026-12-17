@@ -337,6 +337,22 @@ def _classify_infra_outcome(status: str, error: Any = None) -> str:
 # agent, so the issue is parked instead of spending a cycle on a doomed retry.
 ROUTE_BLOCKED_REASON = "no_eligible_agent"
 
+# An escalation backend ACCEPTED the work but its result could not be read
+# back (e.g. the cloud start POST landed and the reply was lost). The run
+# exists, so retrying the issue would duplicate it -- the "order placed, being
+# made" state. Park it for a human to reconcile; never re-dispatch.
+ACCEPTED_UNRECONCILED_REASON = "escalation_accepted_unreconciled"
+
+
+def _is_accepted_unreconciled(task_result: Any) -> bool:
+    """True when a task was blocked because an accepted run was not reconciled."""
+    if not isinstance(task_result, dict):
+        return False
+    return (
+        task_result.get("status") == "blocked"
+        and task_result.get("blocked_reason") == ACCEPTED_UNRECONCILED_REASON
+    )
+
 
 def _is_route_blocked(task_result: Any) -> bool:
     """True when a task was blocked because no agent cleared the gate.
@@ -3594,7 +3610,15 @@ def bridge_issues(
             # agent, so it goes straight to the parked branch instead of
             # spending a whole cycle on a retry that cannot succeed.
             route_blocked = _is_route_blocked(task_result)
-            attempts = RETRY_LIMIT if route_blocked else retries.get(num, 0) + 1
+            accepted_unreconciled = _is_accepted_unreconciled(task_result)
+            # Neither is transient: a route block cannot summon an agent, and
+            # an accepted-but-unreconciled run already EXISTS, so a retry would
+            # duplicate it. Park both instead of spending a doomed retry.
+            attempts = (
+                RETRY_LIMIT
+                if route_blocked or accepted_unreconciled
+                else retries.get(num, 0) + 1
+            )
             if attempts < RETRY_LIMIT:
                 outcome = _outcome_fields(
                     status="retry",
@@ -3703,7 +3727,7 @@ def bridge_issues(
                 outcome_class = _classify_infra_outcome(status, error=err)
                 processed[num] = outcome_class
                 if outcome_class == OUTCOME_INFRA:
-                    if route_blocked:
+                    if route_blocked or accepted_unreconciled:
                         # A route block adds NO GitHub label — _mark_github_issue
                         # only acts on success/error — and the issue stays open,
                         # so fetch_issues returns it again next cycle. Popping

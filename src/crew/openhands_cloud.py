@@ -44,6 +44,7 @@ __all__ = [
     "OpenHandsCloudBlocked",
     "OpenHandsCloudError",
     "OpenHandsCloudRunAccepted",
+    "OpenHandsCloudTransportError",
     "OpenHandsCloudRequest",
     "OpenHandsCloudResult",
     "OpenHandsCloudTransport",
@@ -72,6 +73,17 @@ class OpenHandsCloudBlocked(RuntimeError):
 
 class OpenHandsCloudError(RuntimeError):
     """The cloud API was reachable but the request failed or ended badly."""
+
+
+class OpenHandsCloudTransportError(OpenHandsCloudError):
+    """No complete HTTP response arrived (timeout, connection reset).
+
+    This is the AMBIGUOUS failure. Unlike a parsed HTTP status -- where the
+    service told us what happened -- a transport failure leaves the start
+    POST's outcome UNKNOWN: the request may have reached the service and been
+    accepted before the reply was lost. Treating it as "nothing started" makes
+    the caller retry on another backend and run the same work twice.
+    """
 
 
 class OpenHandsCloudRunAccepted(OpenHandsCloudError):
@@ -152,7 +164,10 @@ class UrllibTransport:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors="ignore")
         except urllib.error.URLError as e:
-            raise OpenHandsCloudError(f"OpenHands Cloud connection failed: {e.reason}") from e
+            # No complete response: the request may still have been received.
+            raise OpenHandsCloudTransportError(
+                f"OpenHands Cloud connection failed: {e.reason}"
+            ) from e
 
 
 @dataclass
@@ -276,17 +291,43 @@ class OpenHandsCloudClient:
             payload["selected_branch"] = request.branch
         if request.llm_model:
             payload["llm_model"] = request.llm_model
-        status, body = self._transport.request(
-            "POST", "/api/v1/app-conversations", payload, timeout=60
-        )
+        try:
+            status, body = self._transport.request(
+                "POST", "/api/v1/app-conversations", payload, timeout=60
+            )
+        except OpenHandsCloudTransportError as e:
+            # The start POST's outcome is UNKNOWN -- it may have been accepted
+            # before the reply was lost. Report the ambiguity, not "nothing
+            # started", so the caller does not run the same work again.
+            raise OpenHandsCloudRunAccepted(
+                f"start POST outcome unknown (transport failure): {e}"
+            ) from e
         if status not in (200, 201):
-            raise OpenHandsCloudError(
-                f"OpenHands Cloud start failed (HTTP {status}): {body[:300]}"
+            if 400 <= status < 500:
+                # The service answered and refused: definitely NOT accepted,
+                # so falling through to another backend is safe.
+                raise OpenHandsCloudError(
+                    f"OpenHands Cloud start rejected (HTTP {status}): {body[:300]}"
+                )
+            raise OpenHandsCloudRunAccepted(
+                f"OpenHands Cloud start outcome unknown (HTTP {status}): {body[:300]}"
             )
         try:
-            return json.loads(body)
+            parsed = json.loads(body)
         except json.JSONDecodeError as e:
-            raise OpenHandsCloudError(f"OpenHands Cloud start: invalid JSON: {e}") from e
+            # A 2xx with an unreadable body means the work may be accepted but
+            # its handle is lost: ambiguous, not a clean failure.
+            raise OpenHandsCloudRunAccepted(
+                f"OpenHands Cloud start: reply unreadable after acceptance: {e}"
+            ) from e
+        if not isinstance(parsed, dict):
+            # Accepted-but-unreadable: there is no task id to poll, yet the
+            # service may have begun work. Ambiguous, never a plain error.
+            raise OpenHandsCloudRunAccepted(
+                f"OpenHands Cloud start: reply was not an object "
+                f"({type(parsed).__name__})"
+            )
+        return parsed
 
     def get_start_task(self, task_id: str) -> dict:
         """One poll of a start task. The endpoint returns a JSON *list*."""
@@ -409,7 +450,11 @@ class OpenHandsCloudClient:
         started = self.start(request)
         task_id = started.get("id")
         if not task_id:
-            raise OpenHandsCloudError(f"start returned no task id: {json.dumps(started)[:200]}")
+            # The service answered 2xx but carried no task id: accepted-but-
+            # unreadable, i.e. ambiguous. Do not let the caller duplicate it.
+            raise OpenHandsCloudRunAccepted(
+                f"start returned no task id: {json.dumps(started)[:200]}"
+            )
 
         start_timeout = (
             self._start_timeout

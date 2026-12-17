@@ -1581,8 +1581,13 @@ def run_task(
                     _run_recorder.finalize_run(success=False)
                 except Exception:
                     pass
-                return {"status": "error", "domain": domain, "difficulty": difficulty,
-                        "agent": role, "error": error,
+                # Name the true state: the backend ACCEPTED the work and the
+                # run exists. Borrowing "error" here is what lets a retry
+                # duplicate an accepted run -- "error" means retry.
+                return {"status": "blocked", "domain": domain, "difficulty": difficulty,
+                        "agent": role,
+                        "blocked_reason": "escalation_accepted_unreconciled",
+                        "reason": error, "error": error,
                         "escalation": True, "escalation_backend": escalation_backend}
             _escalation_log.log(
                 agent=escalation_source_role, domain=domain, difficulty=difficulty,
@@ -1724,6 +1729,22 @@ def run_task(
         if esc is not None:
             role, response, error, escalated = esc
             escalation_backend = role
+            if error is not None:
+                # The backend ACCEPTED the work but its result could not be
+                # read back. Name it instead of filing it under "error": a
+                # plain error is retried, and a retry re-dispatches an
+                # accepted run -- duplicate work.
+                try:
+                    _run_recorder.finalize_run(success=False, escalated=True)
+                except Exception:
+                    pass
+                return {"status": "blocked", "domain": domain,
+                        "difficulty": difficulty, "agent": role,
+                        "blocked_reason": "escalation_accepted_unreconciled",
+                        "reason": error, "error": error,
+                        "escalation": True,
+                        "escalation_backend": escalation_backend,
+                        "trajectory": traj_path, "capability": capability}
             if error is None:
                 # The escalation delivered a result. The trajectory captured
                 # above records the failed primary; re-capture it with the

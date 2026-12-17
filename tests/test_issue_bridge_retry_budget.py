@@ -49,6 +49,22 @@ ROUTE_BLOCKED_RESULT = {
     "blocked_reason": "no_eligible_agent",
 }
 
+# The escalation backend's "order placed, being made" state: the backend
+# ACCEPTED the work but its result could not be read back. It carries its own
+# blocked_reason so the bridge can park it instead of retrying — a retry would
+# dispatch a second run for work that already exists.
+ACCEPTED_UNRECONCILED_RESULT = {
+    "status": "blocked",
+    "domain": "debugging",
+    "difficulty": "easy",
+    "agent": "openhands-cloud",
+    "blocked_reason": "escalation_accepted_unreconciled",
+    "reason": "start POST outcome unknown",
+    "error": "start POST outcome unknown",
+    "escalation": True,
+    "escalation_backend": "openhands-cloud",
+}
+
 PATCHES = [
     patch("issue_bridge.fetch_issues"),
     patch("issue_bridge.notify_issue_alert"),
@@ -97,6 +113,12 @@ class TestRouteBlockedDiscriminator:
 
     def test_non_dict_is_not_a_route_block(self):
         assert not issue_bridge._is_route_blocked(None)
+
+    def test_accepted_unreconciled_carries_its_own_word(self):
+        # A parked block, but NOT a route block: each carries its own word so
+        # each gets its own remedy (re-arm a route block; reconcile a run).
+        assert issue_bridge._is_accepted_unreconciled(ACCEPTED_UNRECONCILED_RESULT)
+        assert not issue_bridge._is_route_blocked(ACCEPTED_UNRECONCILED_RESULT)
 
 
 class TestRouteBlockIsParked:
@@ -170,3 +192,32 @@ class TestRouteBlockIsParked:
         results = issue_bridge.bridge_issues("user/test", store=store)
         assert results[0]["status"] == "retry"
         assert results[0]["retry_attempt"] == 1
+
+
+class TestAcceptedUnreconciledIsParked:
+    """An accepted cloud run already exists — a retry would duplicate it."""
+
+    @_apply
+    def test_accepted_unreconciled_run_is_not_retried(
+        self, mock_task, mock_build, mock_clone, mock_cleanup,
+        mock_mark, mock_notify, mock_fetch, tmp_path, monkeypatch, store,
+    ):
+        _tmp_state(tmp_path, monkeypatch)
+        mock_clone.return_value = tmp_path / "repo"
+        mock_build.return_value = "context"
+
+        num = 993
+        mock_fetch.return_value = [_issue(num)]
+        mock_task.return_value = dict(ACCEPTED_UNRECONCILED_RESULT)
+
+        results = issue_bridge.bridge_issues("user/test", store=store)
+        assert results, "the cycle must record a result"
+        assert not any(r["status"] == "retry" for r in results), (
+            "an accepted-but-unreconciled run must not be retried — the run "
+            "already exists and the retry would dispatch it twice"
+        )
+        assert mock_task.call_count == 1
+
+        # And the next cycle must not re-dispatch it either.
+        issue_bridge.bridge_issues("user/test", store=store)
+        assert mock_task.call_count == 1
