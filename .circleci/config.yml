@@ -1,0 +1,25 @@
+# Minimal CircleCI pipeline so the repo's required "CircleCI Pipeline"
+# check has a config to validate instead of failing with
+# "No configuration was found in your project."
+#
+# The substantive checks (lint, pytest, review-gate, mutate, privacy
+# guards) all live in .github/workflows/ci.yml; this pipeline exists only
+# to satisfy the required status check and to fail fast on import/parse
+# breakage, mirroring CI's syntax check.
+version: 2.1
+
+jobs:
+  syntax-gate:
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - checkout
+      - run:
+          name: Syntax check (compile all modules)
+          command: python -m compileall -q -x "school-output" .
+
+workflows:
+  version: 2
+  gate:
+    jobs:
+      - syntax-gate

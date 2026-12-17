@@ -30,6 +30,20 @@ def _is_git_broker_wrapper(entry: str) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def hermetic_openhands_cloud(monkeypatch):
+    """Keep the suite off the real OpenHands Cloud backend.
+
+    The ambient environment (e.g. a sandbox with the operator's credential
+    exported) may set ``OPENHANDS_API_KEY``. Without this strip, any escalation
+    test would dial out to app.all-hands.dev and either hang or dispatch real
+    work. The adapter's fail-closed default must hold unless a test
+    deliberately installs a fake transport (those tests also set the key).
+    """
+    monkeypatch.delenv("OPENHANDS_API_KEY", raising=False)
+    monkeypatch.delenv("OPENHANDS_CLOUD_REPO", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def hermetic_git_identity(monkeypatch):
     """Make every git subprocess independent of the ambient runtime identity.
 

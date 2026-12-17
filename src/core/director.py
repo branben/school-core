@@ -24,6 +24,15 @@ from src.core.scoring import ScoreStore, GATES
 from src.core.routing import route_task
 from src.crew.sleep_state import execute_sleep, execute_wake
 from src.crew.executor import call_model, COMBO_MAP, get_role_for_domain
+from src.crew.openhands_cloud import (
+    OpenHandsCloudBlocked,
+    OpenHandsCloudClient,
+    OpenHandsCloudError,
+    OpenHandsCloudRequest,
+    OpenHandsCloudRunAccepted,
+    openhands_cloud_available,
+    openhands_cloud_repo as _openhands_cloud_repo,
+)
 from src.sensors.trajectory import capture_trajectory, trajectories_for_training, list_trajectories as _list_trajectories
 from src.tools.engram_adapter import engram_available
 from training.lora_pipeline import has_adapter
@@ -1434,6 +1443,12 @@ def run_task(
         else:
             system_prompt = SYSTEM_PROMPTS.get(domain, DEFAULT_SYSTEM_PROMPT)
 
+    # The cloud escalation is sent to a remote provider, so it must never carry
+    # the *retrieved* context injected below (vault blobs, prior trajectories) —
+    # that is school-internal. Snapshot the base role prompt now and use it for
+    # any cloud handoff.
+    _cloud_system_prompt = system_prompt
+
     # Inject vault context (includes past bookbag feedback for this role).
     # Resolve repo_path for Serena LSP symbol enrichment when available.
     # Forward session_id so Layer 3 archival context fires (U1): the
@@ -1526,26 +1541,59 @@ def run_task(
     # timeouts. The check still runs for force_agent with underqualified
     # agents (score < gate).
     escalated = False
+    escalation_backend = None
     role_qualifies = role_score >= GATES.get(difficulty, 0)
     if not role_qualifies and not skip_readiness:
         confidence = _check_readiness(role, domain, difficulty, prompt)
         if confidence < _get_threshold(domain, difficulty):
-            _escalation_log.log(
-                agent=role, domain=domain, difficulty=difficulty,
-                confidence=confidence, threshold=_get_threshold(domain, difficulty),
-                escalated_to="a2a_fallback",
-            )
             sys.stderr.write(f"[director] {role} not ready for {domain}/{difficulty} (confidence={confidence:.1f}) — escalating\n")
-            esc = _try_a2a_fallback(role, prompt, system_prompt)
+            escalation_source_role = role
+            esc = _try_a2a_fallback(
+                escalation_source_role, prompt, system_prompt, repo=repo,
+                cloud_system_prompt=_cloud_system_prompt,
+            )
             if esc is not None:
                 role, response, error, escalated = esc
+                escalation_backend = role
             else:
+                _escalation_log.log(
+                    agent=escalation_source_role, domain=domain, difficulty=difficulty,
+                    confidence=confidence, threshold=_get_threshold(domain, difficulty),
+                    escalated_to="unavailable",
+                )
                 try:
                     _run_recorder.finalize_run(success=False)
                 except Exception:
                     pass
                 return {"status": "blocked", "domain": domain, "difficulty": difficulty,
                         "agent": role, "reason": f"readiness check failed (confidence={confidence:.1f}) and A2A fallback unavailable"}
+            if error is not None:
+                # The escalation backend accepted work but could not deliver a
+                # result (e.g. the cloud run was accepted and then lost). Do not
+                # fall through to the student executor — that would re-run the
+                # task and could start a second escalation.
+                _escalation_log.log(
+                    agent=escalation_source_role, domain=domain, difficulty=difficulty,
+                    confidence=confidence, threshold=_get_threshold(domain, difficulty),
+                    escalated_to=escalation_backend,
+                )
+                try:
+                    _run_recorder.finalize_run(success=False)
+                except Exception:
+                    pass
+                # Name the true state: the backend ACCEPTED the work and the
+                # run exists. Borrowing "error" here is what lets a retry
+                # duplicate an accepted run -- "error" means retry.
+                return {"status": "blocked", "domain": domain, "difficulty": difficulty,
+                        "agent": role,
+                        "blocked_reason": "escalation_accepted_unreconciled",
+                        "reason": error, "error": error,
+                        "escalation": True, "escalation_backend": escalation_backend}
+            _escalation_log.log(
+                agent=escalation_source_role, domain=domain, difficulty=difficulty,
+                confidence=confidence, threshold=_get_threshold(domain, difficulty),
+                escalated_to=escalation_backend,
+            )
 
     # Resolve the capability contract after any readiness/A2A role change. This
     # is metadata only; the legacy routing decision remains authoritative.
@@ -1554,105 +1602,115 @@ def run_task(
     # Execute the task
     old_score = store.get_score(role, domain)
     error = None
-    response = ""
+    if not escalated:
+        # The executor owns the response; a readiness escalation above already
+        # set it and must not be wiped here.
+        response = ""
     ce_phases = []
 
-    get_log().start_task(
-        agent=role, domain=domain, difficulty=difficulty,
-        role=_agent_role(role, role_score),
-        prompt_preview=prompt[:80],
-    )
-
-    # Rank 4b: retrieve prior similar trajectories from filesystem to inform
-    # routing. Prefer scored trajectories, then fall back by recency.
-    # (The save side is wired in evaluate_and_update — writes to Engram intact.)
-    prior = _list_trajectories(domain=domain, limit=6)
-    if prior:
-        # Sort: scored (desc) first, then unscored, then by recency
-        scored = [t for t in prior if t.get('task_score') is not None and t['task_score'] > 0]
-        unscored = [t for t in prior if t.get('task_score') is None or t['task_score'] == 0]
-        scored.sort(key=lambda t: t['task_score'], reverse=True)
-        selected = (scored + unscored)[:3]
-        prior_blob = "\n\n---\n### Prior Approaches\n" + "\n".join(
-            f"- [{t.get('timestamp','?')[:10]}] **{t.get('agent','?') or '?'}** "
-            f"(score={t.get('task_score') or 0:.1f}): {(t.get('response') or '')[:240]}"
-            for t in selected
-            if t.get('response') is not None
-        ) + "\n---"
-        system_prompt = system_prompt + prior_blob
-
-    # Rank 5: complex-task decomposition into a bite-sized plan, executed as
-    # per-sub-task CE/TDD loops (each sub-task is its own run_leaf call).
-    plan_result = None
-    if complex_task:
-        from scripts.student_plan import generate_plan, execute_plan
-        plan = generate_plan(task_prompt=prompt)
-        plan_result = execute_plan(
-            plan,
-            role=role, domain=domain, difficulty=difficulty,
-            store=store, repo=repo,
-        )
-        # The "response" becomes a summary of the plan execution.
-        response = (
-            f"Plan {plan['task_id']} executed: "
-            f"{len(plan_result['sub_task_results'])} sub-task(s), "
-            f"all_passed={plan_result['all_passed']}"
-        )
-        ce_phases = [f"plan:{plan['task_id']}"]
-
-    # CE-enabled execution
-    elif ce_enabled:
-        from scripts.ce_runner import run_ce_loop
-        ce_result = run_ce_loop(
-            task_prompt=prompt,
-            domain=domain,
-            role=role,
-            difficulty=difficulty,
-            repo=repo,
-        )
-        if ce_result["status"] != "success":
-            error = ce_result.get("error", "CE loop failed")
-        else:
-            response = f"CE execution completed. Artifacts written to docs/solutions/{ce_result['task_id']}/"
-            ce_phases = ce_result["ce_phases"]
+    if escalated:
+        # A successful escalation already produced the deliverable on the
+        # backend role (e.g. "openhands-cloud"). That role has no combo and
+        # the work already happened there; re-running the student executor
+        # would fail and could start a SECOND escalation.
+        plan_result = None
     else:
-        # Original execution path. U8: when the crew path already produced a
-        # student deliverable (crew report.md), substitute it for the student
-        # model call — the deliverable was created by a real code-producing
-        # crew, so no model call happens here. Review/scoring treat it exactly
-        # like any other response.
-        try:
-            if provided_student_output is not None:
-                response = provided_student_output
+        get_log().start_task(
+            agent=role, domain=domain, difficulty=difficulty,
+            role=_agent_role(role, role_score),
+            prompt_preview=prompt[:80],
+        )
+
+        # Rank 4b: retrieve prior similar trajectories from filesystem to inform
+        # routing. Prefer scored trajectories, then fall back by recency.
+        # (The save side is wired in evaluate_and_update — writes to Engram intact.)
+        prior = _list_trajectories(domain=domain, limit=6)
+        if prior:
+            # Sort: scored (desc) first, then unscored, then by recency
+            scored = [t for t in prior if t.get('task_score') is not None and t['task_score'] > 0]
+            unscored = [t for t in prior if t.get('task_score') is None or t['task_score'] == 0]
+            scored.sort(key=lambda t: t['task_score'], reverse=True)
+            selected = (scored + unscored)[:3]
+            prior_blob = "\n\n---\n### Prior Approaches\n" + "\n".join(
+                f"- [{t.get('timestamp','?')[:10]}] **{t.get('agent','?') or '?'}** "
+                f"(score={t.get('task_score') or 0:.1f}): {(t.get('response') or '')[:240]}"
+                for t in selected
+                if t.get('response') is not None
+            ) + "\n---"
+            system_prompt = system_prompt + prior_blob
+
+        # Rank 5: complex-task decomposition into a bite-sized plan, executed as
+        # per-sub-task CE/TDD loops (each sub-task is its own run_leaf call).
+        plan_result = None
+        if complex_task:
+            from scripts.student_plan import generate_plan, execute_plan
+            plan = generate_plan(task_prompt=prompt)
+            plan_result = execute_plan(
+                plan,
+                role=role, domain=domain, difficulty=difficulty,
+                store=store, repo=repo,
+            )
+            # The "response" becomes a summary of the plan execution.
+            response = (
+                f"Plan {plan['task_id']} executed: "
+                f"{len(plan_result['sub_task_results'])} sub-task(s), "
+                f"all_passed={plan_result['all_passed']}"
+            )
+            ce_phases = [f"plan:{plan['task_id']}"]
+
+        # CE-enabled execution
+        elif ce_enabled:
+            from scripts.ce_runner import run_ce_loop
+            ce_result = run_ce_loop(
+                task_prompt=prompt,
+                domain=domain,
+                role=role,
+                difficulty=difficulty,
+                repo=repo,
+            )
+            if ce_result["status"] != "success":
+                error = ce_result.get("error", "CE loop failed")
             else:
-                # One budget per run, shared by every student-model call in
-                # this run so usage accumulates and is actually enforced.
-                from src.crew.budget_envelope import BudgetEnvelope
-                budget = BudgetEnvelope()
-                if pipeline_metrics is not None:
-                    with pipeline_metrics.stage("student_model"):
+                response = f"CE execution completed. Artifacts written to docs/solutions/{ce_result['task_id']}/"
+                ce_phases = ce_result["ce_phases"]
+        else:
+            # Original execution path. U8: when the crew path already produced a
+            # student deliverable (crew report.md), substitute it for the student
+            # model call — the deliverable was created by a real code-producing
+            # crew, so no model call happens here. Review/scoring treat it exactly
+            # like any other response.
+            try:
+                if provided_student_output is not None:
+                    response = provided_student_output
+                else:
+                    # One budget per run, shared by every student-model call in
+                    # this run so usage accumulates and is actually enforced.
+                    from src.crew.budget_envelope import BudgetEnvelope
+                    budget = BudgetEnvelope()
+                    if pipeline_metrics is not None:
+                        with pipeline_metrics.stage("student_model"):
+                            response = _execute_student_model(
+                                role, prompt, system_prompt=system_prompt,
+                                call_model_fn=call_model, run_recorder=_run_recorder,
+                                root=repo_path, budget=budget,
+                            )
+                        pipeline_metrics.record_model(
+                            role,
+                            prompt_chars=len(prompt or "") + len(system_prompt or ""),
+                            output_chars=len(response or ""),
+                        )
+                    else:
                         response = _execute_student_model(
                             role, prompt, system_prompt=system_prompt,
                             call_model_fn=call_model, run_recorder=_run_recorder,
                             root=repo_path, budget=budget,
                         )
-                    pipeline_metrics.record_model(
-                        role,
-                        prompt_chars=len(prompt or "") + len(system_prompt or ""),
-                        output_chars=len(response or ""),
-                    )
-                else:
-                    response = _execute_student_model(
-                        role, prompt, system_prompt=system_prompt,
-                        call_model_fn=call_model, run_recorder=_run_recorder,
-                        root=repo_path, budget=budget,
-                    )
-            # Fix code block language tags based on file path comments.
-            # The student model often puts Rust/Go/TS code in a ```python block.
-            if response:
-                response = _fix_code_block_languages(response)
-        except Exception as e:
-            error = str(e)
+                # Fix code block language tags based on file path comments.
+                # The student model often puts Rust/Go/TS code in a ```python block.
+                if response:
+                    response = _fix_code_block_languages(response)
+            except Exception as e:
+                error = str(e)
 
     traj_path = capture_trajectory(
         domain=domain, difficulty=difficulty, agent=role,
@@ -1664,13 +1722,50 @@ def run_task(
 
     if error:
         # Try A2A fallback (reuses the same escalation helper)
-        esc = _try_a2a_fallback(role, prompt, system_prompt)
+        esc = _try_a2a_fallback(
+            role, prompt, system_prompt, repo=repo,
+            cloud_system_prompt=_cloud_system_prompt,
+        )
         if esc is not None:
             role, response, error, escalated = esc
+            escalation_backend = role
+            if error is not None:
+                # The backend ACCEPTED the work but its result could not be
+                # read back. Name it instead of filing it under "error": a
+                # plain error is retried, and a retry re-dispatches an
+                # accepted run -- duplicate work.
+                try:
+                    _run_recorder.finalize_run(success=False, escalated=True)
+                except Exception:
+                    pass
+                return {"status": "blocked", "domain": domain,
+                        "difficulty": difficulty, "agent": role,
+                        "blocked_reason": "escalation_accepted_unreconciled",
+                        "reason": error, "error": error,
+                        "escalation": True,
+                        "escalation_backend": escalation_backend,
+                        "trajectory": traj_path, "capability": capability}
+            if error is None:
+                # The escalation delivered a result. The trajectory captured
+                # above records the failed primary; re-capture it with the
+                # backend/response that actually produced the deliverable so
+                # trajectory consumers attribute teacher evidence correctly.
+                traj_path = capture_trajectory(
+                    domain=domain, difficulty=difficulty, agent=role,
+                    prompt=prompt, system_prompt=system_prompt,
+                    response=response, task_score=None,
+                    old_score=old_score, new_score=store.get_score(role, domain),
+                    error=None,
+                )
 
         if error:
-            # Both primary role and A2A failed — NOW penalize the role
-            store.update_score(role, domain, 0.0)
+            # Both primary role and the escalation backends failed — NOW
+            # penalize the role. Never penalize an escalation backend that has
+            # no routable combo (e.g. "openhands-cloud"): recording a score for
+            # it would let route_task later route a task to an unexecutable
+            # agent.
+            if _is_routable_role(role):
+                store.update_score(role, domain, 0.0)
             get_log().task_error(agent=role, domain=domain, error=error)
             # ACRouter feedback: a hard routing failure is a strong negative
             # outcome for the combo that was selected.
@@ -1719,6 +1814,7 @@ def run_task(
             "difficulty": difficulty,
             "agent": role,
             "escalation": escalated,
+            "escalation_backend": escalation_backend,
             "prompt": prompt,
             "response": response,
             "error": None,
@@ -1799,6 +1895,7 @@ def run_task(
         "difficulty": difficulty,
         "agent": role,
         "escalation": escalated,
+        "escalation_backend": escalation_backend,
         "prompt": prompt,
         "response": response,
         "error": None,
@@ -2043,13 +2140,95 @@ def _resolve_repo_path(
     return None
 
 
-def _try_a2a_fallback(primary_role, prompt, system_prompt=None):
-    """Attempt the A2A fallback (openhands) for a low-confidence/primary failure.
+def _is_routable_role(role) -> bool:
+    """True for roles ``call_model`` can actually execute.
 
-    Returns ``(role, response, error, escalated)`` on success, or ``None`` if
-    openhands is not available. ``escalated`` is True so callers can flag the
-    escalation in their result.
+    LoRA-* roles resolve their base combo at call time, so they are routable
+    even though they are not literal ``COMBO_MAP`` keys. Escalation backends
+    that are neither (e.g. ``"openhands-cloud"``) must never be scored: a score
+    recorded under such a name would let ``route_task`` route a future task to
+    an agent that cannot execute it.
     """
+    return role in COMBO_MAP or (isinstance(role, str) and role.startswith("lora-"))
+
+
+# Total diff text fetched for one cloud escalation (finding: cloud proposals
+# bypass review). Bounded so a large proposal cannot blow the caller's budget.
+_CLOUD_DIFF_BUDGET = 12000
+
+
+def _try_openhands_cloud(prompt, system_prompt=None, repo=None):
+    """Run the escalation on OpenHands Cloud, if a key is configured.
+
+    Off the critical path by design: this is only reached *after* the primary
+    role failed (or was not ready). With no ``OPENHANDS_API_KEY`` it returns
+    ``None`` immediately, so the local crew and the A2A path are unaffected.
+
+    Returns ``(role, response, error, escalated)`` like ``_try_a2a_fallback``:
+    * ``None`` — the cloud backend is unavailable (no key, blocked, or a
+      non-accepting error). Safe for the caller to fall through to local A2A.
+    * a tuple with ``error is None`` — the escalation delivered a result. The
+      response carries the inspectable proposal (changed files, bounded diffs,
+      PR links) so the review spine judges the work, not a status line.
+    * a tuple with ``error`` set — the cloud *accepted* the work but its result
+      could not be read back. The caller must NOT start another backend for the
+      same task (that would duplicate the accepted work).
+    """
+    if not openhands_cloud_available():
+        return None
+    task = prompt if not system_prompt else f"{system_prompt}\n\n{prompt}"
+    try:
+        client = OpenHandsCloudClient(os.environ.get("OPENHANDS_API_KEY", ""))
+        repository = repo if repo and repo != REPO_GLOBAL else _openhands_cloud_repo()
+        result = client.run(OpenHandsCloudRequest(task=task, repository=repository))
+        # Surface the proposal itself: each changed path's diff (bounded) plus
+        # the pull-request links, so bookbag/judges/verification assess the
+        # actual work instead of a status summary or the local checkout.
+        diffs = {}
+        budget = _CLOUD_DIFF_BUDGET
+        for change in result.changes:
+            path = change.get("path", "")
+            if not path or budget <= 0:
+                continue
+            try:
+                diff = client.get_diff(str(result.conversation_id), path)
+            except OpenHandsCloudError:
+                continue
+            if diff:
+                diffs[path] = diff
+                budget -= len(diff)
+        response = result.proposal_text(diffs)
+        return ("openhands-cloud", response, None, True)
+    except OpenHandsCloudRunAccepted as e:
+        sys.stderr.write(f"[director] OpenHands Cloud accepted the run but the result was lost: {e}\n")
+        return ("openhands-cloud", "", str(e), True)
+    except OpenHandsCloudBlocked as e:
+        sys.stderr.write(f"[director] OpenHands Cloud blocked: {e}\n")
+        return None
+    except OpenHandsCloudError as e:
+        sys.stderr.write(f"[director] OpenHands Cloud escalation failed: {e}\n")
+        return None
+    except Exception as e:  # never let the escalation path crash a run
+        sys.stderr.write(f"[director] OpenHands Cloud escalation error: {e}\n")
+        return None
+
+
+def _try_a2a_fallback(primary_role, prompt, system_prompt=None, repo=None,
+                      cloud_system_prompt=None):
+    """Attempt the escalation fallback for a low-confidence/primary failure.
+
+    Order: OpenHands Cloud (when keyed) first, then the local A2A path.
+    Returns ``(role, response, error, escalated)`` on success, or ``None`` if
+    neither is available. ``escalated`` is True so callers can flag it.
+
+    ``cloud_system_prompt`` is the system text the cloud step may carry; it is
+    deliberately distinct from ``system_prompt`` (the local, context-enriched
+    prompt) so private retrieved context never leaves the machine. ``repo`` is
+    forwarded so cloud work targets the caller's repository, not the default.
+    """
+    cloud = _try_openhands_cloud(prompt, cloud_system_prompt, repo=repo)
+    if cloud is not None:
+        return cloud
     if "openhands" not in COMBO_MAP:
         return None
     try:
