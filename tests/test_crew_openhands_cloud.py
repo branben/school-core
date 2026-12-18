@@ -40,9 +40,16 @@ class FakeTransport:
         for i, (m, sub, status, resp) in enumerate(self.routes):
             if m == method and sub in path:
                 self.routes.pop(i)          # consume, so poll sequences terminate
+                if isinstance(resp, Exception):
+                    raise resp              # a LOST reply, not a refusal
                 if callable(resp):
                     return status, json.dumps(resp(path, body))
                 return status, json.dumps(resp)
+        if "app-conversations/search" in path:
+            # The default is "no prior run carries this order number", which
+            # is what the account looks like before the first dispatch.
+            # Scripted routes above win whenever they are present.
+            return 200, json.dumps({"items": []})
         raise AssertionError(f"unrouted call: {method} {path}")
 
 
@@ -124,18 +131,25 @@ def test_run_happy_path_reports_diff_and_pr():
 
 
 def test_start_payload_shape():
-    """The body must carry the task text, repo, branch and a title."""
+    """The body must carry the task text, repo, branch and a title.
+
+    The title carries the order number: it is the only field the search
+    endpoint can filter on without knowing an id, so it is where the number
+    has to live.
+    """
     c = client(START_OK + READY_START + DONE_CONV + CHANGES)
     c.run(OpenHandsCloudRequest(task="do it", repository="o/r", branch="feature", title="t1"))
-    start_call = c.transport.calls[0]
-    assert start_call["method"] == "POST"
+    start_calls = [call for call in c.transport.calls if call["method"] == "POST"]
+    assert len(start_calls) == 1
+    start_call = start_calls[0]
     assert start_call["path"] == "/api/v1/app-conversations"
     body = start_call["body"]
     if isinstance(body, (str, bytes)):  # real transport serializes; fake does not
         body = json.loads(body)
     assert body["selected_repository"] == "o/r"
     assert body["selected_branch"] == "feature"
-    assert body["title"] == "t1"
+    assert body["title"].startswith("[sc-")
+    assert body["title"].endswith("t1")
     assert body["initial_message"]["content"][0]["text"] == "do it"
 
 
@@ -570,12 +584,21 @@ def test_start_2xx_without_task_id_is_ambiguous():
 
 class _RawTransport:
     """Returns a raw body, so a malformed 2xx reply can be scripted — the
-    shared FakeTransport always json.dumps()es whatever it is given."""
+    shared FakeTransport always json.dumps()es whatever it is given.
 
-    def __init__(self, status, body):
+    ``search_body`` scripts the order-number search separately: the real
+    service answers that listing with JSON, so a stub returning garbage for
+    EVERY call would model a broken account rather than the malformed start
+    reply these tests are about.
+    """
+
+    def __init__(self, status, body, search_body=None):
         self.status, self.body = status, body
+        self.search_body = search_body
 
     def request(self, method, path, body=None, timeout=60):
+        if self.search_body is not None and "app-conversations/search" in path:
+            return self.status, self.search_body
         return self.status, self.body
 
 
@@ -583,7 +606,7 @@ def test_start_2xx_with_unreadable_body_is_ambiguous():
     c = OpenHandsCloudClient(
         api_key="sk-oh-test",
         base_url="https://app.all-hands.dev",
-        transport=_RawTransport(200, "{not json"),
+        transport=_RawTransport(200, "{not json", search_body=json.dumps({"items": []})),
     )
     with pytest.raises(OpenHandsCloudRunAccepted):
         c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
@@ -595,7 +618,7 @@ def test_start_2xx_with_non_object_body_is_ambiguous():
     c = OpenHandsCloudClient(
         api_key="sk-oh-test",
         base_url="https://app.all-hands.dev",
-        transport=_RawTransport(200, '"a bare string"'),
+        transport=_RawTransport(200, '"a bare string"', search_body=json.dumps({"items": []})),
     )
     with pytest.raises(OpenHandsCloudRunAccepted):
         c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
@@ -629,3 +652,202 @@ def test_accepted_but_unread_escalation_is_named_a_block(
     assert result["status"] == "blocked", result
     assert result["blocked_reason"] == "escalation_accepted_unreconciled"
     assert result["escalation_backend"] == "openhands-cloud"
+
+
+# ---------------------------------------------------------------------------
+# The order number: reconcile a prior run instead of starting a second one.
+#
+# OpenHands Cloud has no idempotency field on POST /api/v1/app-conversations
+# (measured against the published OpenAPI spec, 2026-12-18), but
+# GET /api/v1/app-conversations/search takes an OPTIONAL title__contains
+# filter, and that filter is a true SUBSTRING match (live-verified the same
+# day: title__contains=cloud-lane returned exactly the two real cloud-lane
+# conversations). So the title carries a deterministic order number, and a
+# retry can find the run it already started by title.
+# ---------------------------------------------------------------------------
+
+
+def _now_iso():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _prior_run(conversation_id="conv-old", status="running", created_at=None):
+    """One conversation as the search endpoint lists it."""
+    return {
+        "id": conversation_id,
+        "title": "[sc-key] school-core: do it",
+        "created_at": created_at or _now_iso(),
+        "execution_status": status,
+        "sandbox_status": "RUNNING",
+    }
+
+
+def test_a_lost_reply_does_not_start_a_second_run():
+    """The bug this closes: the retry created a SECOND cloud conversation for
+    work that already existed, and the first run's result was unreachable.
+
+    Two dispatches of the same work must produce exactly ONE start POST.
+    """
+    routes = [
+        # attempt 1: nothing is listed yet, and the POST's reply is lost
+        ("GET", "app-conversations/search", 200, {"items": []}),
+        ("POST", "/api/v1/app-conversations", 200,
+         OpenHandsCloudTransportError("connection reset by peer")),
+        # ... and the listing has not caught up, so the run stays unreachable
+        ("GET", "app-conversations/search", 200, {"items": []}),
+        # attempt 2: the conversation is listed now
+        ("GET", "app-conversations/search", 200, {"items": [_prior_run()]}),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "running"}]),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "git/changes", 200, [{"status": "UPDATED", "path": "src/crew/foo.py"}]),
+    ]
+    c = client(routes)
+    request = OpenHandsCloudRequest(task="do it", repository="o/r")
+
+    with pytest.raises(OpenHandsCloudRunAccepted):
+        c.run(request)
+
+    res = c.run(request)
+
+    posts = [call for call in c.transport.calls if call["method"] == "POST"]
+    assert len(posts) == 1, "the retry started a SECOND cloud run"
+    assert res.conversation_id == "conv-old"
+    assert res.execution_status == "finished"
+    assert [ch["path"] for ch in res.changes] == ["src/crew/foo.py"]
+
+
+def test_a_finished_prior_run_is_adopted_not_restarted():
+    """The work is already done: re-running it would waste the spend and lose
+    the result. There is no POST route here, so one would fail the test."""
+    routes = [
+        ("GET", "app-conversations/search", 200,
+         {"items": [_prior_run(status="finished")]}),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "git/changes", 200, []),
+    ]
+    c = client(routes)
+    res = c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    assert res.conversation_id == "conv-old"
+    assert [call for call in c.transport.calls if call["method"] == "POST"] == []
+
+
+def test_a_failed_prior_run_does_not_block_a_fresh_start():
+    """A failed attempt is a failed attempt: a fresh one is legitimate."""
+    routes = [
+        ("GET", "app-conversations/search", 200,
+         {"items": [_prior_run(status="error")]}),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "error"}]),
+        ("POST", "/api/v1/app-conversations", 200, {"id": "task-1", "status": "WORKING"}),
+        ("GET", "start-tasks", 200,
+         [{"status": "READY", "app_conversation_id": "conv-new"}]),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-new", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "git/changes", 200, []),
+    ]
+    c = client(routes)
+    res = c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    assert res.conversation_id == "conv-new"
+    assert len([call for call in c.transport.calls if call["method"] == "POST"]) == 1
+
+
+def test_a_dead_prior_run_is_not_adopted():
+    """A run whose status cannot be read AND that is older than the run
+    timeout cannot still be in flight. Adopting it would park the work with
+    no way out."""
+    routes = [
+        ("GET", "app-conversations/search", 200,
+         {"items": [_prior_run(status="", created_at="2020-01-01T00:00:00Z")]}),
+        ("GET", "app-conversations?ids=", 200, [{"id": "conv-old"}]),
+        ("POST", "/api/v1/app-conversations", 200, {"id": "task-1", "status": "WORKING"}),
+        ("GET", "start-tasks", 200,
+         [{"status": "READY", "app_conversation_id": "conv-new"}]),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-new", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "git/changes", 200, []),
+    ]
+    c = client(routes)
+    res = c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    assert res.conversation_id == "conv-new"
+
+
+def test_an_ambiguous_start_adopts_the_run_it_accepted():
+    """A lost reply is recoverable: the order number names the run that was
+    accepted, so the work continues instead of parking."""
+    routes = [
+        ("GET", "app-conversations/search", 200, {"items": []}),
+        ("POST", "/api/v1/app-conversations", 200,
+         OpenHandsCloudTransportError("read timed out")),
+        ("GET", "app-conversations/search", 200, {"items": [_prior_run()]}),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "running"}]),
+        ("GET", "app-conversations?ids=", 200,
+         [{"id": "conv-old", "execution_status": "finished",
+           "pull_requests": [], "metrics": {}}]),
+        ("GET", "git/changes", 200, []),
+    ]
+    c = client(routes)
+    res = c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    assert res.conversation_id == "conv-old"
+
+
+def test_the_same_work_always_gets_the_same_order_number():
+    """The number must be stable for the same work, and different for other
+    work -- otherwise a retry would not find its own run."""
+    def title_for(request):
+        c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+        c.run(request)
+        post = [call for call in c.transport.calls if call["method"] == "POST"][0]
+        return post["body"]["title"]
+
+    same = OpenHandsCloudRequest(task="do it", repository="o/r")
+    assert title_for(same) == title_for(same)
+    assert title_for(same) != title_for(
+        OpenHandsCloudRequest(task="do something else", repository="o/r")
+    )
+    assert title_for(same) != title_for(
+        OpenHandsCloudRequest(task="do it", repository="other/repo")
+    )
+
+
+def test_an_explicit_order_number_is_honoured():
+    """A caller that knows the work's identity (an issue number) binds the
+    number to it, so two dispatches of that work share it."""
+    def title_for(key):
+        c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+        c.run(OpenHandsCloudRequest(task="do it", repository="o/r",
+                                    idempotency_key=key))
+        post = [call for call in c.transport.calls if call["method"] == "POST"][0]
+        return post["body"]["title"]
+
+    assert title_for("issue-42") == title_for("issue-42")
+    assert title_for("issue-42") != title_for("issue-43")
+
+
+def test_the_order_number_is_a_hash_not_the_work_text():
+    """The searchable marker must be a hash, not the work's text: the marker
+    goes into a query string and into a title a third party can read.
+
+    (The title's human-readable part still carries the task text, exactly as
+    it did before this change -- the order number adds no new exposure.)
+    """
+    c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+    c.run(OpenHandsCloudRequest(task="SECRET-TASK-TEXT", repository="o/r"))
+    post = [call for call in c.transport.calls if call["method"] == "POST"][0]
+    marker = post["body"]["title"].split("]")[0].lstrip("[")
+    assert marker.startswith("sc-")
+    assert len(marker) == 19          # "sc-" plus 16 hex characters
+    int(marker[3:], 16)               # hex -> it is a hash, not the text
+    assert "SECRET" not in marker

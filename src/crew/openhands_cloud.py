@@ -32,13 +32,16 @@ never logged, and never appears in an exception message.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Protocol
+from urllib.parse import quote
 
 __all__ = [
     "OpenHandsCloudBlocked",
@@ -65,6 +68,16 @@ _START_TERMINAL_BAD = {"ERROR", "FAILED"}
 # Statuses on the conversation's execution_status field once the run is over.
 _EXEC_TERMINAL_OK = {"finished", "completed", "success"}
 _EXEC_TERMINAL_BAD = {"error", "failed", "stopped", "cancelled", "canceled"}
+
+# The client-side ORDER NUMBER. OpenHands Cloud has no idempotency field on
+# POST /api/v1/app-conversations (measured against the published OpenAPI
+# spec, 2026-12-18), but GET /api/v1/app-conversations/search takes an
+# OPTIONAL ``title__contains`` filter, and that filter is a true SUBSTRING
+# match (live-verified 2026-12-18). So the title is where the order number
+# can live -- and that is enough to find a prior run instead of starting a
+# second one for work that already exists.
+_KEY_MARKER = "sc-"
+_SEARCH_LIMIT = 10
 
 
 class OpenHandsCloudBlocked(RuntimeError):
@@ -179,6 +192,10 @@ class OpenHandsCloudRequest:
     branch: Optional[str] = None
     title: Optional[str] = None
     llm_model: Optional[str] = None
+    # The client-side order number for this unit of work. None derives it
+    # from the repository + task; an explicit value wins, so a caller that
+    # knows a better identity (an issue number) can bind the number to it.
+    idempotency_key: Optional[str] = None
     # None means "use the client's configured timeout"; 0 is a real value
     # (used by tests to force an immediate fail-closed timeout).
     start_timeout_seconds: Optional[float] = None
@@ -279,26 +296,166 @@ class OpenHandsCloudClient:
 
     # ------------------------------------------------------------- primitives
 
+    # ---------------------------------------------------------- order number
+
+    def _idempotency_key(self, request: OpenHandsCloudRequest) -> str:
+        """The order number for one unit of work.
+
+        An explicit key wins. Otherwise it is derived from the repository and
+        the task, so the SAME work always carries the SAME number -- which is
+        what lets a retry recognise its own prior run instead of adopting a
+        stranger's.
+
+        The number is always a hash: the title is shown to a third party, so
+        it must not carry the work's text.
+        """
+        raw = request.idempotency_key or f"{request.repository}\x00{request.task}"
+        return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()[:16]
+
+    def _title_for(self, request: OpenHandsCloudRequest, key: str) -> str:
+        """The conversation title, carrying the order number.
+
+        The number rides in the title because the title is the only field
+        the search endpoint can filter on without knowing an id.
+        """
+        base = request.title or f"school-core: {request.task[:60]}"
+        return f"[{_KEY_MARKER}{key}] {base}"
+
+    def _run_timeout(self, request: OpenHandsCloudRequest) -> float:
+        return (
+            DEFAULT_RUN_TIMEOUT_SECONDS
+            if request.run_timeout_seconds is None
+            else request.run_timeout_seconds
+        )
+
+    def find_runs(self, key: str) -> list[dict]:
+        """Conversations whose title carries this order number.
+
+        The search endpoint needs no id -- every parameter is optional
+        (measured 2026-12-18) -- which is exactly what a lost reply needs.
+        """
+        needle = quote(f"{_KEY_MARKER}{key}", safe="")
+        try:
+            status, body = self._transport.request(
+                "GET",
+                f"/api/v1/app-conversations/search?title__contains={needle}"
+                f"&limit={_SEARCH_LIMIT}",
+                None,
+                timeout=30,
+            )
+        except OpenHandsCloudTransportError:
+            # The network is broken, so the search cannot see anything -- and
+            # the POST that follows cannot succeed either. Report "no prior
+            # run" and let the POST's own outcome be the honest answer.
+            return []
+        if status != 200:
+            raise OpenHandsCloudError(
+                f"conversation search failed (HTTP {status}): {body[:200]}"
+            )
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError as e:
+            raise OpenHandsCloudError(f"conversation search: invalid JSON: {e}") from e
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise OpenHandsCloudError(
+                "conversation search returned an unexpected payload "
+                f"(expected a list): {str(data)[:200]}"
+            )
+        return [item for item in items if isinstance(item, dict)]
+
+    def reconcile(self, key: str, run_timeout: float) -> Optional[dict]:
+        """Find a prior run for this order number; adopt it when it is ours.
+
+        Returns the start-task shape ``run()`` already understands, or None
+        when there is nothing to adopt. The rules, in order:
+
+        * a run that finished in ERROR is not adopted -- a failed attempt is
+          a failed attempt, and a fresh attempt is legitimate;
+        * a run that finished successfully IS adopted -- the work is done,
+          so re-running it would waste the spend and lose the result;
+        * a run whose status cannot be read is adopted only while it is
+          young enough to still be in flight (newer than the run timeout).
+          Otherwise it is a dead run, and adopting a dead run forever would
+          park the work with no way out.
+
+        Mirrors the GitHub publication path: reconcile before writing, and
+        adopt what the provider already holds.
+        """
+        candidates = self.find_runs(key)
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda item: str(item.get("created_at") or ""), reverse=True
+        )
+        for item in candidates:
+            conv_id = str(item.get("id") or "")
+            if not conv_id:
+                continue
+            try:
+                state = self.get_conversation(conv_id)
+                status = str(state.get("execution_status") or "").lower()
+            except OpenHandsCloudError:
+                status = ""  # UNKNOWN -- the age rule below decides.
+            if status in _EXEC_TERMINAL_BAD:
+                continue
+            if status not in _EXEC_TERMINAL_OK:
+                age = _age_seconds(item.get("created_at"))
+                if age is not None and age > run_timeout:
+                    continue
+            return {
+                "id": f"reconciled-{conv_id}",
+                "status": "READY",
+                "app_conversation_id": conv_id,
+            }
+        return None
+
+    def _recover(self, key: str, run_timeout: float) -> Optional[dict]:
+        """Reconcile after an ambiguous write, without masking the ambiguity.
+
+        A failed search here must not replace the REAL problem (the lost
+        reply) with a different one, so the failure is swallowed and the
+        caller reports the ambiguity it already has.
+        """
+        try:
+            return self.reconcile(key, run_timeout)
+        except OpenHandsCloudError:
+            return None
+
     def start(self, request: OpenHandsCloudRequest) -> dict:
-        """POST the conversation. Returns the start task (``id`` + ``status``)."""
+        """POST the conversation. Returns the start task (``id`` + ``status``).
+
+        Reconcile BEFORE the write: when a prior run for this order number
+        exists it is adopted, rather than starting a second conversation for
+        work that already exists.
+        """
+        key = self._idempotency_key(request)
+        run_timeout = self._run_timeout(request)
         content = [{"type": "text", "text": request.task}]
         payload: dict[str, Any] = {
             "initial_message": {"content": content},
             "selected_repository": request.repository,
-            "title": request.title or f"school-core: {request.task[:60]}",
+            "title": self._title_for(request, key),
         }
         if request.branch:
             payload["selected_branch"] = request.branch
         if request.llm_model:
             payload["llm_model"] = request.llm_model
+        adopted = self.reconcile(key, run_timeout)
+        if adopted is not None:
+            return adopted
         try:
             status, body = self._transport.request(
                 "POST", "/api/v1/app-conversations", payload, timeout=60
             )
         except OpenHandsCloudTransportError as e:
             # The start POST's outcome is UNKNOWN -- it may have been accepted
-            # before the reply was lost. Report the ambiguity, not "nothing
-            # started", so the caller does not run the same work again.
+            # before the reply was lost. Reconcile before reporting the
+            # ambiguity, so work that WAS accepted is adopted rather than
+            # left unreachable.
+            recovered = self._recover(key, run_timeout)
+            if recovered is not None:
+                return recovered
             raise OpenHandsCloudRunAccepted(
                 f"start POST outcome unknown (transport failure): {e}"
             ) from e
@@ -309,6 +466,9 @@ class OpenHandsCloudClient:
                 raise OpenHandsCloudError(
                     f"OpenHands Cloud start rejected (HTTP {status}): {body[:300]}"
                 )
+            recovered = self._recover(key, run_timeout)
+            if recovered is not None:
+                return recovered
             raise OpenHandsCloudRunAccepted(
                 f"OpenHands Cloud start outcome unknown (HTTP {status}): {body[:300]}"
             )
@@ -317,12 +477,18 @@ class OpenHandsCloudClient:
         except json.JSONDecodeError as e:
             # A 2xx with an unreadable body means the work may be accepted but
             # its handle is lost: ambiguous, not a clean failure.
+            recovered = self._recover(key, run_timeout)
+            if recovered is not None:
+                return recovered
             raise OpenHandsCloudRunAccepted(
                 f"OpenHands Cloud start: reply unreadable after acceptance: {e}"
             ) from e
         if not isinstance(parsed, dict):
             # Accepted-but-unreadable: there is no task id to poll, yet the
             # service may have begun work. Ambiguous, never a plain error.
+            recovered = self._recover(key, run_timeout)
+            if recovered is not None:
+                return recovered
             raise OpenHandsCloudRunAccepted(
                 f"OpenHands Cloud start: reply was not an object "
                 f"({type(parsed).__name__})"
@@ -447,25 +613,27 @@ class OpenHandsCloudClient:
         ``OpenHandsCloudError``) so the caller can tell "nothing started"
         from "work is in flight on the cloud; do not duplicate it".
         """
+        key = self._idempotency_key(request)
         started = self.start(request)
         task_id = started.get("id")
         if not task_id:
             # The service answered 2xx but carried no task id: accepted-but-
             # unreadable, i.e. ambiguous. Do not let the caller duplicate it.
-            raise OpenHandsCloudRunAccepted(
-                f"start returned no task id: {json.dumps(started)[:200]}"
-            )
+            # The order number can still name the run it accepted.
+            recovered = self._recover(key, self._run_timeout(request))
+            if recovered is None:
+                raise OpenHandsCloudRunAccepted(
+                    f"start returned no task id: {json.dumps(started)[:200]}"
+                )
+            started = recovered
+            task_id = started.get("id")
 
         start_timeout = (
             self._start_timeout
             if request.start_timeout_seconds is None
             else request.start_timeout_seconds
         )
-        run_timeout = (
-            DEFAULT_RUN_TIMEOUT_SECONDS
-            if request.run_timeout_seconds is None
-            else request.run_timeout_seconds
-        )
+        run_timeout = self._run_timeout(request)
         try:
             conv_id = started.get("app_conversation_id") or self._wait_for_ready(
                 str(task_id), start_timeout
@@ -489,6 +657,22 @@ class OpenHandsCloudClient:
             conversation_ui_url=str(conv.get("conversation_ui_url", "")),
             would_merge=False,
         )
+
+
+def _age_seconds(created_at: Any) -> Optional[float]:
+    """How long ago a conversation was created (None when unparseable)."""
+    if not created_at:
+        return None
+    text = str(created_at).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds()
 
 
 def body_default(task: dict) -> str:

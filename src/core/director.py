@@ -2180,7 +2180,16 @@ def _try_openhands_cloud(prompt, system_prompt=None, repo=None):
     try:
         client = OpenHandsCloudClient(os.environ.get("OPENHANDS_API_KEY", ""))
         repository = repo if repo and repo != REPO_GLOBAL else _openhands_cloud_repo()
-        result = client.run(OpenHandsCloudRequest(task=task, repository=repository))
+        # The order number is bound to the ISSUE PROMPT, not to the assembled
+        # task: the task carries the role's system prompt and the assembled
+        # text can change between cycles, while the prompt is the part that
+        # names the work. It is what lets a retry find the run it already
+        # started instead of starting a second one for the same work.
+        result = client.run(OpenHandsCloudRequest(
+            task=task,
+            repository=repository,
+            idempotency_key=prompt,
+        ))
         # Surface the proposal itself: each changed path's diff (bounded) plus
         # the pull-request links, so bookbag/judges/verification assess the
         # actual work instead of a status summary or the local checkout.
