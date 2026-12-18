@@ -533,13 +533,20 @@ def test_ghost_agent_not_scored(tmp_scores, fake_cloud):
 # it as plain failure makes the caller retry on another backend -> two runs.
 
 class _RaisingTransport:
-    """A transport whose every request raises the given exception."""
+    """A transport whose every request raises the given exception.
 
-    def __init__(self, exc):
+    ``raise_on_method`` narrows that to one method, so a test can script ONE
+    lost request (the start POST) while the rest of the API answers normally.
+    """
+
+    def __init__(self, exc, raise_on_method=None):
         self.exc = exc
+        self.raise_on_method = raise_on_method
 
     def request(self, method, path, body=None, timeout=60):
-        raise self.exc
+        if self.raise_on_method is None or method == self.raise_on_method:
+            raise self.exc
+        return 200, json.dumps({"items": []})
 
 
 def test_ambiguous_start_post_is_accepted_not_unavailable():
@@ -549,7 +556,8 @@ def test_ambiguous_start_post_is_accepted_not_unavailable():
     c = OpenHandsCloudClient(
         api_key="sk-oh-test",
         base_url="https://app.all-hands.dev",
-        transport=_RaisingTransport(OpenHandsCloudTransportError("timed out")),
+        transport=_RaisingTransport(OpenHandsCloudTransportError("timed out"),
+                                 raise_on_method="POST"),
     )
     with pytest.raises(OpenHandsCloudRunAccepted):
         c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
@@ -851,3 +859,47 @@ def test_the_order_number_is_a_hash_not_the_work_text():
     assert len(marker) == 19          # "sc-" plus 16 hex characters
     int(marker[3:], 16)               # hex -> it is a hash, not the text
     assert "SECRET" not in marker
+
+
+def test_the_order_number_is_scoped_to_the_repository():
+    """Two repositories must never share an order number, even for identical
+    work text: the search endpoint is account-wide and has no repository
+    filter, so a shared number would make one issue adopt another's run.
+    """
+    def title_for(request):
+        c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+        c.run(request)
+        post = [call for call in c.transport.calls if call["method"] == "POST"][0]
+        return post["body"]["title"]
+
+    one = OpenHandsCloudRequest(task="fix lint errors", repository="o/one",
+                                idempotency_key="fix lint errors")
+    two = OpenHandsCloudRequest(task="fix lint errors", repository="o/two",
+                                idempotency_key="fix lint errors")
+    assert title_for(one) != title_for(two)
+
+
+def test_a_broken_search_does_not_start_a_run():
+    """A search that cannot see anything is not proof that nothing ran.
+
+    A transport failure must fail closed: treating it as "no prior run"
+    starts the very duplicate this change exists to prevent.
+    """
+    routes = [("GET", "/api/v1/app-conversations/search", 0,
+               OpenHandsCloudTransportError("network down"))]
+    c = client(routes)
+    with pytest.raises(OpenHandsCloudError) as excinfo:
+        c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+    assert "conversation search unreachable" in str(excinfo.value)
+    assert [call for call in c.transport.calls if call["method"] == "POST"] == []
+
+
+def test_the_search_query_keeps_the_marker_readable():
+    """The marker travels in a query string: the dash stays literal, so the
+    query matches the title whether or not the service decodes it.
+    """
+    c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+    c.run(OpenHandsCloudRequest(task="t", repository="o/r"))
+    search = [call for call in c.transport.calls
+              if "app-conversations/search" in call["path"]][0]
+    assert "title__contains=sc-" in search["path"]

@@ -301,15 +301,17 @@ class OpenHandsCloudClient:
     def _idempotency_key(self, request: OpenHandsCloudRequest) -> str:
         """The order number for one unit of work.
 
-        An explicit key wins. Otherwise it is derived from the repository and
-        the task, so the SAME work always carries the SAME number -- which is
-        what lets a retry recognise its own prior run instead of adopting a
-        stranger's.
+        The number always carries the REPOSITORY as well as the work, because
+        the search endpoint is account-wide and has no repository filter: two
+        repositories sharing work text must not share a number, or one issue
+        would adopt the other's run. An explicit key wins over the task text,
+        so the SAME work always carries the SAME number -- which is what lets
+        a retry recognise its own prior run instead of adopting a stranger's.
 
         The number is always a hash: the title is shown to a third party, so
         it must not carry the work's text.
         """
-        raw = request.idempotency_key or f"{request.repository}\x00{request.task}"
+        raw = f"{request.repository}\x00{request.idempotency_key or request.task}"
         return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()[:16]
 
     def _title_for(self, request: OpenHandsCloudRequest, key: str) -> str:
@@ -343,11 +345,15 @@ class OpenHandsCloudClient:
                 None,
                 timeout=30,
             )
-        except OpenHandsCloudTransportError:
-            # The network is broken, so the search cannot see anything -- and
-            # the POST that follows cannot succeed either. Report "no prior
-            # run" and let the POST's own outcome be the honest answer.
-            return []
+        except OpenHandsCloudTransportError as e:
+            # A search that cannot see anything is NOT proof that nothing ran.
+            # Treating it as "no prior run" would start a second run for work
+            # that may already be in flight -- the duplicate this whole path
+            # exists to prevent -- so fail closed and let the caller fall
+            # through to another backend.
+            raise OpenHandsCloudError(
+                f"conversation search unreachable (transport failure): {e}"
+            ) from e
         if status != 200:
             raise OpenHandsCloudError(
                 f"conversation search failed (HTTP {status}): {body[:200]}"
