@@ -1,0 +1,52 @@
+name: Luna PR Review
+
+# Reviews every pull request on this repo and posts the findings as the
+# `luna-whymage` account - the non-author identity whose approval is the one
+# that satisfies branch protection's `required_approving_review_count: 1`.
+#
+# COMMENT-ONLY by design: this workflow never approves, never merges, never
+# pushes, and never writes to the repository. Approving is an explicit opt-in
+# flag on the script, and it still refuses to approve anything that is not a
+# parsable PASS.
+#
+# WHY THE MAC RUNNER: the reviewer profile, the model gateway (localhost:20128)
+# and the reviewer token all live on this machine. A GitHub-hosted runner can
+# reach none of them, so the same review on a hosted runner would need a paid
+# hosted LLM key and the reviewer token stored as a repository secret.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: luna-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: review (as luna-whymage)
+    # Fork pull requests are excluded on purpose: this job reads a token from
+    # the runner's disk and runs a reviewer over the checkout, so only branches
+    # in this repository are reviewed.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, omniroute]
+    timeout-minutes: 30
+    env:
+      # The runner's PATH is minimal (LaunchAgent); the reviewer CLI and gh
+      # are not on it by default.
+      PATH: /Users/brandonbennett/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Review the pull request
+        run: >
+          python3 scripts/luna_review.py
+          --pr "${{ github.event.pull_request.number }}"
+          --repo "${{ github.repository }}"
