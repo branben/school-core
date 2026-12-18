@@ -903,3 +903,32 @@ def test_the_search_query_keeps_the_marker_readable():
     search = [call for call in c.transport.calls
               if "app-conversations/search" in call["path"]][0]
     assert "title__contains=sc-" in search["path"]
+
+
+def test_an_unknown_run_with_no_creation_time_is_not_adopted():
+    """An unreadable status AND an unreadable creation time cannot be shown
+    to be in flight: adopting such a run on every retry parks the work with
+    no way out, so a fresh attempt is the honest answer.
+    """
+    routes = [
+        ("GET", "app-conversations/search", 200,
+         {"items": [{"id": "conv-x"}]}),
+        ("GET", "app-conversations?ids=", 200, [{"id": "conv-x"}]),
+    ] + START_OK + READY_START + DONE_CONV + CHANGES
+    c = client(routes)
+    c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    posts = [call for call in c.transport.calls if call["method"] == "POST"]
+    assert len(posts) == 1, "an unreadable run was adopted instead of a fresh attempt"
+
+
+def test_the_search_query_carries_this_requests_order_number():
+    """The reconcile must look up THIS work's number, not merely a marker: a
+    search that ignored the number would reconcile against anyone's run.
+    """
+    c = client(START_OK + READY_START + DONE_CONV + CHANGES)
+    c.run(OpenHandsCloudRequest(task="do it", repository="o/r"))
+    search = [call for call in c.transport.calls
+              if "app-conversations/search" in call["path"]][0]
+    posted = [call for call in c.transport.calls if call["method"] == "POST"][0]
+    marker = posted["body"]["title"].split("]")[0].lstrip("[")
+    assert f"title__contains={marker}" in search["path"]

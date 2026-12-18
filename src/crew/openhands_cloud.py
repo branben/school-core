@@ -192,14 +192,16 @@ class OpenHandsCloudRequest:
     branch: Optional[str] = None
     title: Optional[str] = None
     llm_model: Optional[str] = None
-    # The client-side order number for this unit of work. None derives it
-    # from the repository + task; an explicit value wins, so a caller that
-    # knows a better identity (an issue number) can bind the number to it.
-    idempotency_key: Optional[str] = None
     # None means "use the client's configured timeout"; 0 is a real value
     # (used by tests to force an immediate fail-closed timeout).
     start_timeout_seconds: Optional[float] = None
     run_timeout_seconds: Optional[float] = None
+    # The client-side order number for this unit of work. None derives it
+    # from the repository + task; an explicit value wins, so a caller that
+    # knows a better identity (an issue number) can bind the number to it.
+    # It sits LAST on purpose: inserting it earlier would shift the
+    # positional slots of the timeout fields for any existing caller.
+    idempotency_key: Optional[str] = None
 
 
 @dataclass
@@ -407,7 +409,11 @@ class OpenHandsCloudClient:
                 continue
             if status not in _EXEC_TERMINAL_OK:
                 age = _age_seconds(item.get("created_at"))
-                if age is not None and age > run_timeout:
+                if age is None or age > run_timeout:
+                    # An UNREADABLE status is adopted only while it can still
+                    # be in flight. A creation time we cannot read is not
+                    # proof of that, and adopting such a run on every retry
+                    # would park the work with no way out.
                     continue
             return {
                 "id": f"reconciled-{conv_id}",
