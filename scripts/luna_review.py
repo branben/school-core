@@ -41,6 +41,9 @@ TOKEN_PATHS = (
 )
 REVIEW_PROFILE = "student-reviewer"
 STANDARD = "docs/quality-gates-checklist.md"
+VERDICT_PASS = "PASS"
+VERDICT_FAIL = "FAIL"
+VERDICT_NONE = "NONE"
 
 BRIEF = """You are reviewing pull request #{pr} in {repo}.
 
@@ -72,13 +75,37 @@ a parsable verdict is treated as no verdict at all.
 """
 
 
-def fail(message: str) -> "NoReturn":  # type: ignore[valid-type]
+def fail(message: str) -> NoReturn:
     print(f"::error::{message}")
     raise SystemExit(1)
 
 
 def note(message: str) -> None:
     print(f"luna-review: {message}")
+
+
+def parse_verdict(body: str) -> str:
+    """Return PASS, FAIL, or NONE. A review without a verdict has no verdict."""
+    match = re.search(r"VERDICT:\s*(PASS|FAIL)", body, re.IGNORECASE)
+    if not match:
+        return VERDICT_NONE
+    return match.group(1).upper()
+
+
+def skip_reason(meta: dict) -> str | None:
+    """Why this pull request must not be reviewed, or None to review it."""
+    author = (meta.get("author") or {}).get("login", "")
+    if author == REVIEWER_LOGIN:
+        return f"PR was authored by {REVIEWER_LOGIN} (no self-review)"
+    state = meta.get("state")
+    if state != "OPEN":
+        return f"PR is {state}"
+    return None
+
+
+def already_reviewed(reviewed_shas: list[str], head_sha: str) -> bool:
+    """True when this exact head already carries a review from the reviewer."""
+    return bool(head_sha) and head_sha in reviewed_shas
 
 
 def reviewer_token() -> str:
@@ -121,6 +148,83 @@ def gh(
     )
 
 
+def fetch_pr(token: str, repo: str, pr: int) -> dict:
+    raw = gh(
+        [
+            "pr",
+            "view",
+            str(pr),
+            "--repo",
+            repo,
+            "--json",
+            "title,author,headRefOid,baseRefName,headRefName,state",
+        ],
+        token,
+    ).stdout
+    return json.loads(raw)
+
+
+def reviewed_shas(token: str, repo: str, pr: int) -> list[str]:
+    """The head SHAs this reviewer has already reviewed on this pull request."""
+    raw = gh(
+        [
+            "api",
+            f"repos/{repo}/pulls/{pr}/reviews",
+            "--paginate",
+            "--jq",
+            f'[.[] | select(.user.login == "{REVIEWER_LOGIN}") | .commit_id] | unique',
+        ],
+        token,
+    ).stdout
+    return json.loads(raw or "[]")
+
+
+def run_reviewer(repo_root: Path, brief_path: Path) -> str:
+    """Dispatch the reviewer profile and return its review text."""
+    reviewed = subprocess.run(
+        [
+            "hermes",
+            "-p",
+            REVIEW_PROFILE,
+            "chat",
+            "--in",
+            str(repo_root),
+            "--oneshot",
+            "-Q",
+            "--query-file",
+            str(brief_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    body = (reviewed.stdout or "").strip()
+    if reviewed.returncode != 0 or not body:
+        detail = (reviewed.stderr or "").strip()[-500:]
+        fail(
+            "the reviewer did not produce a review "
+            f"(exit {reviewed.returncode}): {detail}"
+        )
+    return body
+
+
+def post_review(token: str, repo: str, pr: int, body: str, approve: bool) -> None:
+    event = "--approve" if approve else "--comment"
+    gh(
+        [
+            "pr",
+            "review",
+            str(pr),
+            "--repo",
+            repo,
+            event,
+            "--body-file",
+            "-",
+        ],
+        token,
+        stdin=body,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pr", required=True, type=int, help="pull request number")
@@ -153,51 +257,23 @@ def main() -> int:
     if who != REVIEWER_LOGIN:
         fail(f"token identity is {who!r}, expected {REVIEWER_LOGIN!r}")
 
-    meta_raw = gh(
-        [
-            "pr",
-            "view",
-            str(args.pr),
-            "--repo",
-            args.repo,
-            "--json",
-            "title,author,headRefOid,baseRefName,headRefName,state",
-        ],
-        token,
-    ).stdout
-    meta = json.loads(meta_raw)
-    author = (meta.get("author") or {}).get("login", "")
-    if author == REVIEWER_LOGIN:
-        note(f"PR #{args.pr} was authored by {REVIEWER_LOGIN}; skipping (no self-review)")
-        return 0
-    if meta.get("state") != "OPEN":
-        note(f"PR #{args.pr} is {meta.get('state')}; skipping")
+    meta = fetch_pr(token, args.repo, args.pr)
+    reason = skip_reason(meta)
+    if reason:
+        note(f"PR #{args.pr}: {reason}; skipping")
         return 0
 
     head_sha = meta.get("headRefOid", "")
+    if already_reviewed(reviewed_shas(token, args.repo, args.pr), head_sha):
+        note(
+            f"PR #{args.pr} already has a {REVIEWER_LOGIN} review for "
+            f"{head_sha[:7]}; skipping"
+        )
+        return 0
+
     diff = gh(["pr", "diff", str(args.pr), "--repo", args.repo], token).stdout
     if not diff.strip():
         fail(f"PR #{args.pr} has an empty diff - refusing to review")
-
-    # RECONCILE BEFORE POSTING: one review per head SHA. Re-running the job on
-    # the same push must not stack duplicates on the PR.
-    existing = json.loads(
-        gh(
-            [
-                "api",
-                f"repos/{args.repo}/pulls/{args.pr}/reviews",
-                "--paginate",
-                "--jq",
-                f'[.[] | select(.user.login == "{REVIEWER_LOGIN}")'
-                f" | .commit_id] | unique",
-            ],
-            token,
-        ).stdout
-        or "[]"
-    )
-    if head_sha and head_sha in existing:
-        note(f"PR #{args.pr} already has a {REVIEWER_LOGIN} review for {head_sha[:7]}; skipping")
-        return 0
 
     workdir = Path(tempfile.mkdtemp(prefix="luna-review-"))
     diff_path = workdir / "pr.diff"
@@ -212,7 +288,7 @@ def main() -> int:
             pr=args.pr,
             repo=args.repo,
             title=meta.get("title", ""),
-            author=author,
+            author=(meta.get("author") or {}).get("login", ""),
             head=meta.get("headRefName", ""),
             base=meta.get("baseRefName", ""),
             diff_path=diff_path,
@@ -221,30 +297,9 @@ def main() -> int:
     )
 
     note(f"dispatching {REVIEW_PROFILE} to review PR #{args.pr}")
-    reviewed = subprocess.run(
-        [
-            "hermes",
-            "-p",
-            REVIEW_PROFILE,
-            "chat",
-            "--in",
-            str(repo_root),
-            "--oneshot",
-            "-Q",
-            "--query-file",
-            str(brief_path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    body = (reviewed.stdout or "").strip()
-    if reviewed.returncode != 0 or not body:
-        detail = (reviewed.stderr or "").strip()[-500:]
-        fail(f"the reviewer did not produce a review (exit {reviewed.returncode}): {detail}")
-
-    verdict_match = re.search(r"VERDICT:\s*(PASS|FAIL)", body, re.IGNORECASE)
-    verdict = verdict_match.group(1).upper() if verdict_match else "NONE"
-    if verdict == "NONE":
+    body = run_reviewer(repo_root, brief_path)
+    verdict = parse_verdict(body)
+    if verdict == VERDICT_NONE:
         note("the review contains no parsable VERDICT line - treated as no verdict")
 
     if args.dry_run:
@@ -254,23 +309,16 @@ def main() -> int:
         return 0
 
     if args.approve:
-        if verdict != "PASS":
+        if verdict != VERDICT_PASS:
             fail(
-                f"--approve was requested but the verdict is {verdict}; refusing to approve"
+                f"--approve was requested but the verdict is {verdict}; "
+                "refusing to approve"
             )
-        gh(
-            ["pr", "review", str(args.pr), "--repo", args.repo, "--approve", "--body-file", "-"],
-            token,
-            stdin=body,
-        )
+        post_review(token, args.repo, args.pr, body, approve=True)
         note(f"approved PR #{args.pr} as {REVIEWER_LOGIN}")
         return 0
 
-    gh(
-        ["pr", "review", str(args.pr), "--repo", args.repo, "--comment", "--body-file", "-"],
-        token,
-        stdin=body,
-    )
+    post_review(token, args.repo, args.pr, body, approve=False)
     note(f"commented on PR #{args.pr} as {REVIEWER_LOGIN} (verdict: {verdict})")
     return 0
 
