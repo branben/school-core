@@ -517,13 +517,100 @@ def _registry_path(path: Optional[Path] = None) -> Path:
     return path or CREW_RUNS_FILE
 
 
-def _load_runs(path: Optional[Path] = None) -> list[dict]:
-    target = _registry_path(path)
+class CrewRegistryCorrupt(RuntimeError):
+    """The crew registry exists but cannot be read as a list of run records.
+
+    Raised instead of returning an empty list. An empty list is the value that
+    drives admission: "no crews in flight" means every fleet worktree slot
+    looks free, so a corrupt registry read as empty would free slots that are
+    still occupied and the next crew would land in another crew's worktree.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        reason: str,
+        quarantine_path: Optional[Path] = None,
+    ) -> None:
+        super().__init__(f"crew registry is corrupt: {path} ({reason})")
+        self.path = path
+        self.reason = reason
+        self.quarantine_path = quarantine_path
+
+
+def _quarantine_corrupt_registry(target: Path, reason: str) -> Path:
+    """Preserve the corrupt registry bytes and leave a durable marker.
+
+    The marker matters as much as the quarantine: once the live file is moved
+    aside, the next read finds "no file" — which is a VALID state meaning "no
+    crews have run". The marker keeps the next read failing closed.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    quarantine = target.with_name(f"{target.name}.corrupt-{stamp}")
     try:
-        raw = json.loads(target.read_text()) if target.exists() else []
-        return raw if isinstance(raw, list) else []
-    except (OSError, json.JSONDecodeError):
+        os.replace(target, quarantine)
+    except OSError:  # pragma: no cover - cross-device rename
+        quarantine.write_bytes(target.read_bytes())
+        target.unlink(missing_ok=True)
+    marker = target.with_name(f"{target.name}.corrupt")
+    marker.write_text(
+        json.dumps(
+            {
+                "reason": reason,
+                "quarantine": quarantine.name,
+                "quarantined_at": datetime.now(timezone.utc).isoformat(),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return quarantine
+
+
+def _load_runs(path: Optional[Path] = None) -> list[dict]:
+    """Read the crew registry, failing CLOSED on corruption.
+
+    Absent -> ``[]`` (valid: no crews have run). Unparseable or wrong-shape ->
+    quarantine the bytes, leave a durable marker, and raise
+    ``CrewRegistryCorrupt`` so the caller cannot mistake corruption for an
+    empty fleet.
+    """
+    target = _registry_path(path)
+    marker = target.with_name(f"{target.name}.corrupt")
+    if not target.exists():
+        if marker.exists():
+            # Absent because we quarantined it earlier. That is not the same as
+            # "no crews have run" — it must stay closed.
+            quarantined = sorted(target.parent.glob(f"{target.name}.corrupt-*"))
+            raise CrewRegistryCorrupt(
+                target,
+                "registry was quarantined as corrupt",
+                quarantine_path=quarantined[-1] if quarantined else None,
+            )
         return []
+    try:
+        raw = json.loads(target.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        quarantine = _quarantine_corrupt_registry(target, f"unparseable registry: {exc}")
+        raise CrewRegistryCorrupt(
+            target, "unparseable registry", quarantine_path=quarantine
+        ) from exc
+    if not isinstance(raw, list):
+        quarantine = _quarantine_corrupt_registry(target, "registry is not a list")
+        raise CrewRegistryCorrupt(
+            target, "registry is not a list", quarantine_path=quarantine
+        )
+    return raw
+
+
+def load_crew_runs(path: Optional[Path] = None) -> list[dict]:
+    """Public, fail-closed reader for the crew registry.
+
+    Exists so every reader of the registry shares one implementation: two
+    readers with two error policies is how a fail-open path comes back.
+    """
+    return _load_runs(path)
 
 
 @contextmanager

@@ -34,6 +34,7 @@ from src.crew.crew_dispatch import (
     CrewResult,
     CrewUnavailableError,
     dispatch_crew,
+    load_crew_runs,
 )
 from src.core.resilience import (
     worktree_lease,
@@ -165,14 +166,13 @@ def _occupied_fleet_worktrees(crew_runs_file: Optional[Path]) -> set[str]:
     that survives the synchronous spawn lease being released, so assign_worktree
     can keep a slot occupied for the crew's whole async execution (N6.2).
     """
-    if crew_runs_file is None or not crew_runs_file.exists():
+    if crew_runs_file is None:
         return set()
-    try:
-        runs = json.loads(crew_runs_file.read_text())
-    except (json.JSONDecodeError, OSError):
-        return set()
-    if not isinstance(runs, list):
-        return set()
+    # Fail CLOSED: a corrupt registry must never read as "no crews in flight",
+    # which would free fleet slots that are still occupied. ``load_crew_runs``
+    # raises ``CrewRegistryCorrupt`` for exactly that case, and it is the same
+    # reader the dispatch path uses — one implementation, one error policy.
+    runs = load_crew_runs(crew_runs_file)
     occupied: set[str] = set()
     for entry in runs:
         if not isinstance(entry, dict):
