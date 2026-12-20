@@ -453,23 +453,50 @@ class TestRepeatedFailureDetection:
             if tool_msg:
                 assert "HINT" in tool_msg[0].get("content", "") or True  # hint may or may not appear depending on exact repeat
 
-    def test_three_repeats_raises(self, tmp_path):
+    def test_three_failing_repeats_raises(self, tmp_path):
+        # A call that FAILS, repeated, is the loop this guard exists to stop.
         up = FakeUpstream([
-            _wants_tool("c1", "list_dir", {"path": "."}),
-            _wants_tool("c2", "list_dir", {"path": "."}),
-            _wants_tool("c3", "list_dir", {"path": "."}),
+            _wants_tool("c1", "read_file", {"path": "missing.py"}),
+            _wants_tool("c2", "read_file", {"path": "missing.py"}),
+            _wants_tool("c3", "read_file", {"path": "missing.py"}),
         ])
         t = _transport(up, max_tool_turns=5)
         tools = ToolRegistry(root=tmp_path)
         with pytest.raises(TransportError, match="repeated tool failure"):
             t.complete_with_tools("loop", tools)
 
+    def test_three_successful_repeats_is_not_a_tool_failure(self, tmp_path):
+        # Repeating a call that SUCCEEDED must not be reported as a tool
+        # failure, and must not abort the phase. The turn budget is the
+        # backstop, and its error says what actually happened.
+        up = FakeUpstream([
+            _wants_tool("c1", "list_dir", {"path": "."}),
+            _wants_tool("c2", "list_dir", {"path": "."}),
+            _wants_tool("c3", "list_dir", {"path": "."}),
+            _wants_tool("c4", "list_dir", {"path": "."}),
+            _wants_tool("c5", "list_dir", {"path": "."}),
+        ])
+        t = _transport(up, max_tool_turns=5)
+        tools = ToolRegistry(root=tmp_path)
+        with pytest.raises(TransportError) as exc:
+            t.complete_with_tools("loop", tools)
+        assert "repeated tool failure" not in str(exc.value)
+        assert "turns" in str(exc.value)
+
 
 class TestPhasePrompts:
     def test_all_phases_have_prompts(self):
-        for phase in ["prime", "plan", "implement", "validate", "review"]:
+        # Derive the phase list from the orchestrator's own PHASES so a newly
+        # added phase cannot ship without a system prompt. A hand-written list
+        # here is exactly what let the 'pr' phase ship with no prompt: with no
+        # prompt it also got no Finishing block, so it called tools until the
+        # 8-turn budget and failed with "tool loop exceeded 8 turns" on every
+        # run, while this test stayed green.
+        from src.crew.phase_orchestrator import PHASES
+        for phase in PHASES:
             prompt = get_phase_prompt(phase)
-            assert len(prompt) > 100
+            assert len(prompt) > 100, f"phase '{phase}' has no substantive prompt"
+            assert "## Finishing" in prompt, f"phase '{phase}' lacks the Finishing block"
             tools = get_phase_tools(phase)
             assert "read_file" in tools
 

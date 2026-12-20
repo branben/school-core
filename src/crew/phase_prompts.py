@@ -92,7 +92,7 @@ When using apply_patch, emit a unified diff:
 ```
 --- a/path/to/file.py
 +++ b/path/to/file.py
-@@ -10,3 +10,5 @@
+@@ -10,3 +10,3 @@
  context line
 -old line
 +new line
@@ -167,6 +167,34 @@ You are reviewing a code change for quality and correctness.
 """
 
 
+# ── Phase: PR ────────────────────────────────────────────────────────────────
+PR_SYSTEM_PROMPT = """\
+You are composing the pull request description for the change that was just
+implemented, validated, and reviewed.
+
+## Available Tools
+- list_dir: List files in a directory
+- search: Find a literal string across repository files
+- read_file: Read a UTF-8 text file
+
+## Instructions
+1. Read at most a couple of the changed files if you need to describe them.
+2. Write the pull request body as plain text. Do NOT create the pull request
+   yourself and do NOT run any command.
+
+## Output Format
+- Summary: what changed and why
+- Files changed: the files that were touched
+- Verification: how the change was validated (tests run, review outcome)
+- Risks / follow-ups (if any)
+
+## Do NOT
+- Keep exploring once you have enough to describe the change
+- Create the pull request, run `gh`, or call any tool after you have enough
+- Emit an empty body
+"""
+
+
 # ── Prompt selection ─────────────────────────────────────────────────────────
 
 _PHASE_PROMPTS = {
@@ -175,6 +203,7 @@ _PHASE_PROMPTS = {
     "implement": IMPLEMENT_SYSTEM_PROMPT,
     "validate": VALIDATE_SYSTEM_PROMPT,
     "review": REVIEW_SYSTEM_PROMPT,
+    "pr": PR_SYSTEM_PROMPT,
 }
 
 # Tool subsets per phase (which tools to advertise)
@@ -184,12 +213,27 @@ _PHASE_TOOLS = {
     "implement": {"list_dir", "search", "read_file", "apply_patch"},
     "validate": {"list_dir", "search", "read_file"},
     "review": {"list_dir", "search", "read_file"},
+    "pr": {"list_dir", "search", "read_file"},
 }
+
+
+# A tool-calling model that is never told how to finish keeps calling tools
+# until the turn budget is exhausted, and the phase then fails with
+# "tool loop exceeded N turns without a final answer". This block is appended
+# to every phase prompt so the instruction cannot drift between phases.
+_FINISH_INSTRUCTION = """## Finishing
+When you have enough information (and, for implement, once your change is
+applied), STOP calling tools and reply with your answer as plain text.
+Do not call a tool to re-confirm work you have already done.
+Do not read .git/ or other version-control internals."""
 
 
 def get_phase_prompt(phase: str) -> str:
     """Get the system prompt for a phase. Returns empty string for unknown phases."""
-    return _PHASE_PROMPTS.get(phase.lower(), "")
+    base = _PHASE_PROMPTS.get(phase.lower(), "")
+    if not base:
+        return ""
+    return base + "\n\n" + _FINISH_INSTRUCTION
 
 
 def get_phase_tools(phase: str) -> set[str]:

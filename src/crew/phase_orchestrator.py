@@ -77,6 +77,17 @@ class PhaseOrchestrator:
 
         def _phase_fn():
             start = time.monotonic()
+            # Zero the transport's tool counters before the call. The counters
+            # are only written by complete_with_tools, so without this a phase
+            # that routes elsewhere (A2A, or a plain call) would report the
+            # PREVIOUS phase's traffic. A phase that makes no tool calls must
+            # report 0, which is the truth.
+            if self.transport is not None:
+                try:
+                    self.transport.last_tool_calls_made = 0
+                    self.transport.last_read_tools_used = False
+                except AttributeError:
+                    pass
             try:
                 out = call_model_fn(
                     agent_name,
@@ -90,19 +101,32 @@ class PhaseOrchestrator:
                 )
                 dur = time.monotonic() - start
                 tokens = max(1, len(str(out)) // 4)
+                tool_calls = (
+                    getattr(self.transport, "last_tool_calls_made", 0)
+                    if self.transport is not None else 0
+                )
+                read_tools_used = (
+                    bool(getattr(self.transport, "last_read_tools_used", False))
+                    if self.transport is not None else False
+                )
                 self.budget.charge(phase, tokens)
                 self.recorder.record_phase(
                     phase,
                     model_used=getattr(self.transport, "model", "") if self.transport else "",
                     tokens_in=estimated_tokens,
                     tokens_out=tokens,
+                    tool_calls=tool_calls,
+                    read_tools_used=read_tools_used,
                     success=True,
                     duration_seconds=dur,
                 )
                 # Review criteria evaluation for the review phase.
                 if phase == "review":
                     self.last_review_result = self._evaluate_review(str(out))
-                return PhaseResult(phase=phase, success=True, output=out, duration_seconds=dur)
+                return PhaseResult(
+                    phase=phase, success=True, output=out,
+                    duration_seconds=dur, tool_calls_made=tool_calls,
+                )
             except Exception as exc:
                 dur = time.monotonic() - start
                 self.recorder.record_phase(

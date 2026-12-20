@@ -484,6 +484,10 @@ class OmniRouteTransport:
         _call_history: dict[str, int] = {}  # "name:args" -> count
         _call_results: dict[str, str] = {}  # "name:args" -> last result
 
+        def _is_tool_error(content: str) -> bool:
+            """True when a tool result is an error, not a successful result."""
+            return content.lstrip().startswith("[tool error]")
+
         for _turn in range(limit):
             body = build_tool_request(
                 operation="complete",
@@ -542,8 +546,17 @@ class OmniRouteTransport:
                 result_content = result_msg.get("content", "") if isinstance(result_msg, dict) else ""
                 if key in _call_history:
                     _call_history[key] += 1
-                    # If same call produced same result, it's a repeat
-                    if _call_results.get(key) == result_content:
+                    # Only a call that FAILED counts as a repeated failure.
+                    # Repeating a call that SUCCEEDED (listing the same
+                    # directory twice, re-reading a file) is harmless, and
+                    # aborting the phase on it misattributes the model's
+                    # behaviour as a tool failure. The turn budget
+                    # (max_tool_turns) remains the backstop against a real
+                    # loop, and it reports the truth: turns exhausted.
+                    if (
+                        _call_results.get(key) == result_content
+                        and _is_tool_error(result_content)
+                    ):
                         if _call_history[key] >= 3:
                             raise TransportError(
                                 f"repeated tool failure: {name} called "
