@@ -265,6 +265,30 @@ def build_completion_request(
     }
 
 
+def _is_tool_error(content: str) -> bool:
+    """True when a tool result is an error, not a successful result.
+
+    Tool failures reach the loop in two shapes:
+      * a readable string prefixed ``[tool error]`` (a refused/failed call), and
+      * ordinary JSON carrying ``"success": false`` — e.g. ``apply_patch`` when
+        the patch cannot apply. Missing this second shape (school-core-3ijd) let
+        three identical failed patches consume the whole turn budget instead of
+        tripping the repeated-failure guard, which is exactly the "tool loop
+        exceeded 8 turns without a final answer" symptom this transport is meant
+        to prevent.
+    """
+    stripped = content.lstrip()
+    if stripped.startswith("[tool error]"):
+        return True
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            return False
+        return isinstance(payload, dict) and payload.get("success") is False
+    return False
+
+
 class OmniRouteTransport:
     """A `RelayTransport` that calls one pinned OmniRoute endpoint.
 
@@ -483,10 +507,6 @@ class OmniRouteTransport:
         # Track tool call history for repeated-failure detection.
         _call_history: dict[str, int] = {}  # "name:args" -> count
         _call_results: dict[str, str] = {}  # "name:args" -> last result
-
-        def _is_tool_error(content: str) -> bool:
-            """True when a tool result is an error, not a successful result."""
-            return content.lstrip().startswith("[tool error]")
 
         for _turn in range(limit):
             body = build_tool_request(

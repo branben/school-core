@@ -129,9 +129,24 @@ class PhaseOrchestrator:
                 )
             except Exception as exc:
                 dur = time.monotonic() - start
+                # Capture the traffic the FAILED phase actually made. The
+                # counters are read HERE, in the exception path, because a phase
+                # that raises mid-transport has still served several tool calls
+                # (school-core-as12). Recording 0 understates precisely the runs
+                # whose traffic matters most for diagnosis.
+                tool_calls = (
+                    getattr(self.transport, "last_tool_calls_made", 0)
+                    if self.transport is not None else 0
+                )
+                read_tools_used = (
+                    bool(getattr(self.transport, "last_read_tools_used", False))
+                    if self.transport is not None else False
+                )
                 self.recorder.record_phase(
                     phase, success=False, failure_reason=str(exc),
                     duration_seconds=dur,
+                    tool_calls=tool_calls,
+                    read_tools_used=read_tools_used,
                 )
                 raise
 
