@@ -245,3 +245,43 @@ def verify_lens_module_loads():
     assert get_lens_prompt(LensType.CORRECTNESS)
     assert get_lens_prompt(LensType.SECURITY)
     assert get_lens_prompt(LensType.COMPLETENESS)
+
+
+# ── school-core-8mar: a skip is not a pass ───────────────────────────────────
+#
+# `pytest -m live` with the gateway down skips every test and exits 0, which
+# reads as "live suite green" while nothing ran. A live-marked run that produced
+# neither a pass nor a failure is VACUOUS, not successful, and must not be
+# allowed to satisfy the gate.
+
+
+def _live_run_is_vacuous(markexpr: str, stats: dict) -> bool:
+    """True when a live-marked run produced neither a pass nor a failure.
+
+    The default suite runs with ``-m "not live"``; that is the NON-live run and
+    must not trigger this. Only a mark expression that SELECTS ``live`` counts.
+    """
+    tokens = (markexpr or "").replace("(", " ").replace(")", " ").split()
+    if "live" not in tokens or "not" in tokens:
+        return False
+    passed = len(stats.get("passed", []))
+    failed = len(stats.get("failed", [])) + len(stats.get("error", []))
+    skipped = len(stats.get("skipped", []))
+    return passed == 0 and failed == 0 and skipped > 0
+
+
+def pytest_sessionfinish(session, exitstatus):  # pragma: no cover - pytest hook
+    """Force a non-zero exit when a live run only skipped (school-core-8mar)."""
+    if exitstatus != 0:
+        return
+    reporter = session.config.pluginmanager.getplugin("terminalreporter")
+    stats = getattr(reporter, "stats", {}) if reporter is not None else {}
+    markexpr = getattr(session.config.option, "markexpr", "") or ""
+    if _live_run_is_vacuous(markexpr, stats):
+        session.exitstatus = 1
+        if reporter is not None:
+            reporter.write_line(
+                "LIVE RUN ERROR: every live test skipped — a skip is not a pass "
+                "(school-core-8mar)",
+                red=True,
+            )

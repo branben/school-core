@@ -31,6 +31,7 @@ from typing import Optional
 from src.crew.crew_admission import decide_admission
 from src.crew.crew_dispatch import (
     CREW_RUNS_FILE,
+    CrewRegistryCorrupt,
     CrewResult,
     CrewUnavailableError,
     dispatch_crew,
@@ -176,11 +177,25 @@ def _occupied_fleet_worktrees(crew_runs_file: Optional[Path]) -> set[str]:
     occupied: set[str] = set()
     for entry in runs:
         if not isinstance(entry, dict):
-            continue
+            # A record we cannot interpret cannot be placed in a slot. Failing
+            # closed (school-core-ed85) is the only safe move: silently skipping
+            # it would free a worktree that may still be occupied.
+            raise CrewRegistryCorrupt(
+                crew_runs_file, "registry holds a non-object run record"
+            )
         if entry.get("status") in ("running", "blocked"):
             wt = entry.get("fleet_worktree_id")
             if isinstance(wt, str) and wt:
                 occupied.add(wt)
+            else:
+                # An ACTIVE record with no usable worktree id (school-core-ed85):
+                # we cannot tell WHICH slot it holds, so we must not free any.
+                # Skipping it silently is what let a second crew land on a
+                # worktree the first crew still owned.
+                raise CrewRegistryCorrupt(
+                    crew_runs_file,
+                    "active run record has no usable fleet_worktree_id",
+                )
     return occupied
 
 
