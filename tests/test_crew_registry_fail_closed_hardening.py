@@ -386,3 +386,36 @@ def test_live_all_skip_subprocess_exits_non_zero(tmp_path):
         "an all-skip live run reported success (school-core-8mar)\n" + combined
     )
     assert "skip is not a pass" in combined, combined
+
+
+def test_live_full_value_is_opt_in_and_the_module_default_is_empty():
+    """school-core-8mar: the full-value live test must be OPT-IN.
+
+    Its own docstring says it "is skipped unless OMNIROUTE_PAID_MODEL is set to a
+    model slug" -- but the module defaulted to a free slug, so selecting `-m live`
+    silently started a six-phase model run on a non-deterministic free route (the
+    documented flakiness source: finish=length, 8-turn exhaustion). Both Sourcery
+    (P2) and Greptile (P2) independently flagged the same default. Load the module
+    with the env var unset and assert its default is empty.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    env_backup = os.environ.pop("OMNIROUTE_PAID_MODEL", None)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_live_golden_path_opt_in_probe",
+            Path(__file__).with_name("test_live_golden_path.py"),
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod._PAID_MODEL == "", (
+            "the full-value live test is not opt-in: with OMNIROUTE_PAID_MODEL "
+            "unset its default must be empty so that selecting `-m live` does not "
+            "start a six-phase run on the flaky free route (school-core-8mar); "
+            f"got {mod._PAID_MODEL!r}"
+        )
+    finally:
+        if env_backup is not None:
+            os.environ["OMNIROUTE_PAID_MODEL"] = env_backup

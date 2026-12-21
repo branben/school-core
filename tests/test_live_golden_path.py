@@ -139,9 +139,7 @@ def test_live_golden_path_full_loop(tmp_path):
 # is skipped unless OMNIROUTE_PAID_MODEL is set to a model slug.
 # ---------------------------------------------------------------------------
 
-_PAID_MODEL = os.environ.get(
-    "OMNIROUTE_PAID_MODEL", "nous/upstage/solar-mini-4-5:free"
-).strip()
+_PAID_MODEL = os.environ.get("OMNIROUTE_PAID_MODEL", "").strip()
 
 
 @pytest.mark.skipif(not _PAID_MODEL, reason="OMNIROUTE_PAID_MODEL not set")
