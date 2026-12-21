@@ -31,9 +31,11 @@ from typing import Optional
 from src.crew.crew_admission import decide_admission
 from src.crew.crew_dispatch import (
     CREW_RUNS_FILE,
+    CrewRegistryCorrupt,
     CrewResult,
     CrewUnavailableError,
     dispatch_crew,
+    load_crew_runs,
 )
 from src.core.resilience import (
     worktree_lease,
@@ -165,22 +167,35 @@ def _occupied_fleet_worktrees(crew_runs_file: Optional[Path]) -> set[str]:
     that survives the synchronous spawn lease being released, so assign_worktree
     can keep a slot occupied for the crew's whole async execution (N6.2).
     """
-    if crew_runs_file is None or not crew_runs_file.exists():
+    if crew_runs_file is None:
         return set()
-    try:
-        runs = json.loads(crew_runs_file.read_text())
-    except (json.JSONDecodeError, OSError):
-        return set()
-    if not isinstance(runs, list):
-        return set()
+    # Fail CLOSED: a corrupt registry must never read as "no crews in flight",
+    # which would free fleet slots that are still occupied. ``load_crew_runs``
+    # raises ``CrewRegistryCorrupt`` for exactly that case, and it is the same
+    # reader the dispatch path uses — one implementation, one error policy.
+    runs = load_crew_runs(crew_runs_file)
     occupied: set[str] = set()
     for entry in runs:
         if not isinstance(entry, dict):
-            continue
+            # A record we cannot interpret cannot be placed in a slot. Failing
+            # closed (school-core-ed85) is the only safe move: silently skipping
+            # it would free a worktree that may still be occupied.
+            raise CrewRegistryCorrupt(
+                crew_runs_file, "registry holds a non-object run record"
+            )
         if entry.get("status") in ("running", "blocked"):
             wt = entry.get("fleet_worktree_id")
             if isinstance(wt, str) and wt:
                 occupied.add(wt)
+            else:
+                # An ACTIVE record with no usable worktree id (school-core-ed85):
+                # we cannot tell WHICH slot it holds, so we must not free any.
+                # Skipping it silently is what let a second crew land on a
+                # worktree the first crew still owned.
+                raise CrewRegistryCorrupt(
+                    crew_runs_file,
+                    "active run record has no usable fleet_worktree_id",
+                )
     return occupied
 
 

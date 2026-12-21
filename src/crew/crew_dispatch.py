@@ -517,13 +517,169 @@ def _registry_path(path: Optional[Path] = None) -> Path:
     return path or CREW_RUNS_FILE
 
 
-def _load_runs(path: Optional[Path] = None) -> list[dict]:
-    target = _registry_path(path)
+class CrewRegistryCorrupt(RuntimeError):
+    """The crew registry exists but cannot be read as a list of run records.
+
+    Raised instead of returning an empty list. An empty list is the value that
+    drives admission: "no crews in flight" means every fleet worktree slot
+    looks free, so a corrupt registry read as empty would free slots that are
+    still occupied and the next crew would land in another crew's worktree.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        reason: str,
+        quarantine_path: Optional[Path] = None,
+    ) -> None:
+        super().__init__(f"crew registry is corrupt: {path} ({reason})")
+        self.path = path
+        self.reason = reason
+        self.quarantine_path = quarantine_path
+
+
+def _write_marker(marker: Path, payload: dict) -> None:
+    """Write the durable fail-closed marker WITHOUT following a symlink.
+
+    ``Path.write_text`` opens through a symlink, so a planted
+    ``crew_runs.json.corrupt`` symlink (school-core-s4uq) would turn a
+    quarantine into an arbitrary-file overwrite. We write a private temp file in
+    the SAME directory (so the rename is atomic and never crosses a device)
+    opened with ``O_NOFOLLOW``, then ``os.replace`` — which swaps the directory
+    entry itself, replacing any symlink at ``marker`` instead of writing through
+    it.
+    """
+    tmp = marker.with_name(f"{marker.name}.tmp-{os.getpid()}-{time.time_ns()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
-        raw = json.loads(target.read_text()) if target.exists() else []
-        return raw if isinstance(raw, list) else []
-    except (OSError, json.JSONDecodeError):
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Swaps the entry itself: a symlink at `marker` is replaced, not
+        # followed. A symlink at `tmp` cannot force a write elsewhere because the
+        # open above used O_NOFOLLOW.
+        os.replace(tmp, marker)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _quarantine_corrupt_registry(target: Path, reason: str) -> Path:
+    """Preserve the corrupt registry bytes and leave a durable marker.
+
+    ORDER MATTERS (school-core-7f27): the marker is written BEFORE the registry
+    is moved aside. Moving first leaves an instant in which neither the registry
+    nor the marker exists — a concurrent reader in that gap sees "no file", which
+    is the VALID empty state, and frees fleet slots that are still occupied.
+    Writing the marker first means the fail-closed state exists at every instant,
+    and a failure to move the registry still leaves the marker in place.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    quarantine = target.with_name(f"{target.name}.corrupt-{stamp}")
+    marker = target.with_name(f"{target.name}.corrupt")
+    _write_marker(
+        marker,
+        {
+            "reason": reason,
+            "quarantine": quarantine.name,
+            "quarantined_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    try:
+        os.replace(target, quarantine)
+    except OSError:  # pragma: no cover - cross-device rename
+        quarantine.write_bytes(target.read_bytes())
+        target.unlink(missing_ok=True)
+    return quarantine
+
+
+def _quarantine_safely(target: Path, reason: str) -> Optional[Path]:
+    """Quarantine, but never let a quarantine FAULT hide the corruption.
+
+    The caller must ALWAYS see ``CrewRegistryCorrupt``: if writing the marker
+    fails (disk full, permissions) the registry is still corrupt, and letting an
+    ``OSError`` escape would change the one exception contract every caller
+    depends on. Because the marker is written BEFORE the move, a failed marker
+    write also leaves the registry in place, so the next read still fails closed.
+    """
+    try:
+        return _quarantine_corrupt_registry(target, reason)
+    except OSError as exc:  # pragma: no cover - disk-full / permission
+        logging.getLogger(__name__).error(
+            "crew registry quarantine failed for %s: %s (still failing closed)",
+            target,
+            exc,
+        )
+        return None
+
+
+def _load_runs(path: Optional[Path] = None) -> list[dict]:
+    """Read the crew registry, failing CLOSED on corruption.
+
+    Absent -> ``[]`` (valid: no crews have run). Unparseable, non-UTF-8 or
+    wrong-shape -> quarantine the bytes, leave a durable marker, and raise
+    ``CrewRegistryCorrupt`` so the caller cannot mistake corruption for an empty
+    fleet. A transient READ error also fails closed but is NOT quarantined — the
+    bytes may be perfectly good and must not be destroyed (school-core-hvcn).
+    """
+    target = _registry_path(path)
+    marker = target.with_name(f"{target.name}.corrupt")
+    if not target.exists():
+        quarantined = sorted(target.parent.glob(f"{target.name}.corrupt-*"))
+        if marker.exists() or quarantined:
+            # Absent because it was quarantined — by us or by any other
+            # implementation. That is not the same as "no crews have run": it
+            # must stay closed. Treating a bare ``.corrupt-*`` sibling as
+            # corruption (school-core-6lwn) also closes the hole left by a
+            # quarantine that wrote no marker, and by a crash between the marker
+            # write and the move.
+            raise CrewRegistryCorrupt(
+                target,
+                "registry was quarantined as corrupt",
+                quarantine_path=quarantined[-1] if quarantined else None,
+            )
         return []
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        # A transient read error (EIO, EPERM) is NOT corruption. Fail closed so
+        # the caller never sees an empty fleet, but do NOT quarantine: moving a
+        # possibly-valid registry aside would destroy it (school-core-hvcn).
+        raise CrewRegistryCorrupt(target, f"registry unreadable: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # Invalid UTF-8 previously escaped this handler entirely because
+        # UnicodeDecodeError is a ValueError, not an OSError or JSONDecodeError
+        # (school-core-scsj). It IS corruption: quarantine it.
+        quarantine = _quarantine_safely(
+            target, f"registry is not valid UTF-8: {exc}"
+        )
+        raise CrewRegistryCorrupt(
+            target, "registry is not valid UTF-8", quarantine_path=quarantine
+        ) from exc
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        quarantine = _quarantine_safely(target, f"unparseable registry: {exc}")
+        raise CrewRegistryCorrupt(
+            target, "unparseable registry", quarantine_path=quarantine
+        ) from exc
+    if not isinstance(raw, list):
+        quarantine = _quarantine_safely(target, "registry is not a list")
+        raise CrewRegistryCorrupt(
+            target, "registry is not a list", quarantine_path=quarantine
+        )
+    return raw
+
+
+def load_crew_runs(path: Optional[Path] = None) -> list[dict]:
+    """Public, fail-closed reader for the crew registry.
+
+    Exists so every reader of the registry shares one implementation: two
+    readers with two error policies is how a fail-open path comes back.
+    """
+    return _load_runs(path)
 
 
 @contextmanager

@@ -265,6 +265,30 @@ def build_completion_request(
     }
 
 
+def _is_tool_error(content: str) -> bool:
+    """True when a tool result is an error, not a successful result.
+
+    Tool failures reach the loop in two shapes:
+      * a readable string prefixed ``[tool error]`` (a refused/failed call), and
+      * ordinary JSON carrying ``"success": false`` — e.g. ``apply_patch`` when
+        the patch cannot apply. Missing this second shape (school-core-3ijd) let
+        three identical failed patches consume the whole turn budget instead of
+        tripping the repeated-failure guard, which is exactly the "tool loop
+        exceeded 8 turns without a final answer" symptom this transport is meant
+        to prevent.
+    """
+    stripped = content.lstrip()
+    if stripped.startswith("[tool error]"):
+        return True
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            return False
+        return isinstance(payload, dict) and payload.get("success") is False
+    return False
+
+
 class OmniRouteTransport:
     """A `RelayTransport` that calls one pinned OmniRoute endpoint.
 
@@ -542,8 +566,17 @@ class OmniRouteTransport:
                 result_content = result_msg.get("content", "") if isinstance(result_msg, dict) else ""
                 if key in _call_history:
                     _call_history[key] += 1
-                    # If same call produced same result, it's a repeat
-                    if _call_results.get(key) == result_content:
+                    # Only a call that FAILED counts as a repeated failure.
+                    # Repeating a call that SUCCEEDED (listing the same
+                    # directory twice, re-reading a file) is harmless, and
+                    # aborting the phase on it misattributes the model's
+                    # behaviour as a tool failure. The turn budget
+                    # (max_tool_turns) remains the backstop against a real
+                    # loop, and it reports the truth: turns exhausted.
+                    if (
+                        _call_results.get(key) == result_content
+                        and _is_tool_error(result_content)
+                    ):
                         if _call_history[key] >= 3:
                             raise TransportError(
                                 f"repeated tool failure: {name} called "

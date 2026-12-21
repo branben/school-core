@@ -58,13 +58,20 @@ def test_live_golden_path_full_loop(tmp_path):
     subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
 
+    # Model and token budget are environment-driven so a run can target a slug
+    # the gateway actually serves and a budget the account can actually afford.
+    # Defaults target a free route the gateway actually serves.
+    wiring_model = os.environ.get(
+        "OMNIROUTE_WIRING_MODEL", "nous/upstage/solar-mini-4-5:free"
+    )
+    max_tokens = int(os.environ.get("OMNIROUTE_MAX_TOKENS", "800"))
     try:
-        transport = _omni_from_env(model="nvidia/nemotron-3-nano-30b-a3b", max_tokens=8000)
+        transport = _omni_from_env(model=wiring_model, max_tokens=max_tokens)
     except Exception:
         transport = OmniRouteTransport(
             api_key=os.environ.get("OMNIROUTE_API_KEY", ""),
-            model="nvidia/nemotron-3-nano-30b-a3b",
-            max_tokens=8000,
+            model=wiring_model,
+            max_tokens=max_tokens,
         )
 
     # Pre-flight probe: verify the pinned model actually responds before
@@ -158,7 +165,9 @@ def test_live_golden_path_full_value(tmp_path):
     subprocess.run(["git", "add", "."], cwd=str(repo), capture_output=True, check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
 
-    transport = _omni_from_env(model=_PAID_MODEL, max_tokens=8000)
+    transport = _omni_from_env(
+        model=_PAID_MODEL, max_tokens=int(os.environ.get("OMNIROUTE_MAX_TOKENS", "800"))
+    )
     from src.crew.phase_orchestrator import PhaseOrchestrator
     orch = PhaseOrchestrator(transport=transport, root=repo, bead_id="live-full")
     orch.start_run(bead_id="live-full")
@@ -176,8 +185,13 @@ def test_live_golden_path_full_value(tmp_path):
     assert "hello" in (repo / "greet.py").read_text()
     # Tests should pass.
     import subprocess as _sp
+    import sys as _sys
+    # Use the interpreter running this test. A bare "python" resolves to
+    # whatever is first on PATH (in this environment: the Hermes venv, which
+    # has no pytest), so the assertion would fail for a reason that has
+    # nothing to do with the code under test.
     test_run = _sp.run(
-        ["python", "-m", "pytest", "-q"], cwd=str(repo), capture_output=True, text=True,
+        [_sys.executable, "-m", "pytest", "-q"], cwd=str(repo), capture_output=True, text=True,
     )
     assert test_run.returncode == 0, test_run.stdout + test_run.stderr
     orch.finalize_run(success=True)

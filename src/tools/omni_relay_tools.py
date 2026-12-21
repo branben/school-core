@@ -529,6 +529,12 @@ class ToolRegistry:
                 "retry_hint": "Each change needs an @@ -old_start,old_count +new_start,new_count @@ header.",
             })
 
+        # git apply reports "corrupt patch at line N" for a patch whose final
+        # line is not newline-terminated. Models routinely emit a diff with no
+        # trailing newline, so normalise it here rather than blame the diff.
+        if not patch_text.endswith("\n"):
+            patch_text += "\n"
+
         # Write patch to a temp file
         import tempfile
         with tempfile.NamedTemporaryFile(
