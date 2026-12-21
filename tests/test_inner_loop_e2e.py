@@ -117,10 +117,16 @@ def test_run_record():
 def test_phase_prompts():
     """Phase prompts are available for all phases."""
     from src.crew.phase_prompts import get_phase_prompt, get_phase_tools
+    from src.crew.phase_orchestrator import PHASES
 
-    for phase in ["prime", "plan", "implement", "validate", "review"]:
+    # Derive from the orchestrator's PHASES so a new phase cannot ship
+    # without a prompt. A hand-written list here let 'pr' ship with no
+    # prompt at all — it looped tools until the turn budget and failed
+    # every live run while this test stayed green.
+    for phase in PHASES:
         prompt = get_phase_prompt(phase)
-        assert len(prompt) > 100
+        assert len(prompt) > 100, f"phase '{phase}' has no substantive prompt"
+        assert "## Finishing" in prompt, f"phase '{phase}' lacks the Finishing block"
         tools = get_phase_tools(phase)
         assert "read_file" in tools
 

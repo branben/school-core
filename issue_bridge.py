@@ -61,10 +61,12 @@ from src.bridge.bridge_seams import (
 # monkeypatch the symbols; the crew module itself stays dependency-free of the
 # bridge.
 from src.crew.crew_dispatch import (
+    CrewRegistryCorrupt,
     CrewResult,
     CREW_RUNS_FILE as CREW_RUNS_FILE,
     DEFAULT_TIMEOUT as CREW_DEFAULT_TIMEOUT,
     dispatch_crew as dispatch_crew,
+    load_crew_runs as load_crew_runs,
     sweep_stale_runs as sweep_stale_runs,
 )
 from bookbag import REPO_GLOBAL, locked_update_bookbag
@@ -1422,41 +1424,28 @@ def _merge_async_teacher_verdicts(
     return merged
 
 
-def _quarantine_corrupt_registry(crew_runs_file) -> None:
-    """Move a corrupted registry aside so it can't silently re-trigger.
-
-    F6-concurrency / worst-day-ever N5.1: a truncated registry previously made
-    admission think ZERO crews were in flight, defeating the cap (over-admit).
-    We never swallow corruption — we quarantine it and let the caller fail CLOSED.
-    """
-    try:
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        corrupt = crew_runs_file.with_suffix(crew_runs_file.suffix + f".corrupt-{ts}")
-        crew_runs_file.replace(corrupt)
-        sys.stderr.write(
-            f"[issue_bridge] QUARANTINED corrupt crew registry {crew_runs_file} -> {corrupt}\n"
-        )
-    except OSError as e:
-        sys.stderr.write(f"[issue_bridge] failed to quarantine corrupt registry: {e}\n")
-
-
 def _crew_active_count(crew_runs_file) -> int:
     """Count durable active crew claims without exposing paths or payloads.
 
-    F6-concurrency / worst-day-ever N5.1 (fail-closed): on a corrupted registry
-    we QUARANTINE it and return a value larger than any cap so admission DENIES
-    (assume everything is in flight) instead of the old behavior of returning 0
-    and over-admitting. A missing file is the only valid empty state.
+    Reads through the ONE shared loader, ``crew_dispatch.load_crew_runs``
+    (school-core-6lwn): a second reader with its own error policy is exactly how
+    a fail-open path comes back. That loader quarantines a corrupt registry and
+    raises ``CrewRegistryCorrupt``; we then fail CLOSED by reporting saturation
+    (``sys.maxsize``) so ``decide_admission`` DENIES instead of over-admitting.
+    A missing file is the only valid empty state.
+
+    The fail-closed VALUE (rather than letting the raise propagate) is
+    deliberate: it is the contract ``tests/test_worst_day_critical_nodes.py``
+    pins, and it keeps the admission loop from crashing an entire cycle.
     """
-    if not crew_runs_file.exists():
-        return 0
     try:
-        raw = json.loads(crew_runs_file.read_text())
-    except json.JSONDecodeError:
-        _quarantine_corrupt_registry(crew_runs_file)
+        runs = load_crew_runs(crew_runs_file)
+    except CrewRegistryCorrupt:
         return sys.maxsize  # fail closed: behave as if fully saturated
-    runs = raw if isinstance(raw, list) else []
-    return sum(1 for entry in runs if entry.get("status") in _CREW_ACTIVE_STATUSES)
+    return sum(
+        1 for entry in runs
+        if isinstance(entry, dict) and entry.get("status") in _CREW_ACTIVE_STATUSES
+    )
 
 
 def _crew_active_issue(crew_runs_file, issue_number: int) -> bool:
@@ -1470,20 +1459,18 @@ def _crew_active_issue(crew_runs_file, issue_number: int) -> bool:
     hold the issue's worktree — starting a second crew would double-spawn.
     Skip the issue this cycle and let the stale sweep / next cycle reclaim it.
 
-    F6-concurrency / worst-day-ever N5.1 (fail-closed): a corrupted registry is
-    quarantined and treated as "this issue is active" so we SKIP rather than
-    risk a double-spawn. Only a missing file is a valid empty state.
+    Reads through the ONE shared loader (school-core-6lwn). A corrupt registry
+    (including one crew_dispatch quarantined under its own naming convention) is
+    a fail-closed "this issue is active" so we SKIP rather than risk a
+    double-spawn. Only a missing file is a valid empty state.
     """
-    if not crew_runs_file.exists():
-        return False
     try:
-        raw = json.loads(crew_runs_file.read_text())
-    except json.JSONDecodeError:
-        _quarantine_corrupt_registry(crew_runs_file)
+        runs = load_crew_runs(crew_runs_file)
+    except CrewRegistryCorrupt:
         return True  # fail closed: skip the issue, avoid double-spawn
-    runs = raw if isinstance(raw, list) else []
     return any(
-        int(entry.get("issue_number", -1)) == int(issue_number)
+        isinstance(entry, dict)
+        and int(entry.get("issue_number", -1)) == int(issue_number)
         and entry.get("status") in _CREW_ACTIVE_STATUSES
         for entry in runs
     )
