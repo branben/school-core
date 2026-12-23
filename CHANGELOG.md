@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+- Review acceptance fail-closes on an unrunnable verify gate (issue #139, C4
+  posture / SCH-23): `verification_skipped` joined `BLOCKING_CLASSES` in
+  `src/core/director.py`, so the default posture can no longer accept work
+  whose gate could not run. The reusable gate (`verify_gate.py`) keeps its
+  visible soft-skip; the guard tests that encoded the old posture were
+  updated deliberately (`tests/test_review_build_gate.py`,
+  `tests/test_blocking_finding_veto.py`).
+
 ### Added
 - CONTRIBUTING.md with contributing guidelines and development workflow.
 - CODE_OF_CONDUCT.md (Contributor Covenant 2.1).

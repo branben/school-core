@@ -254,12 +254,19 @@ SLEEP_CONTEXT_PRESSURE_THRESHOLD = 0.70  # 70% of context window
 # Issue classes that indicate non-functional code. These block acceptance at
 # whatever severity the path emits — a veto that depends on a severity the
 # path never produces is unreachable code.
+#
+# verification_skipped is included (issue #139 C4 posture, SCH-23): an
+# unrunnable verify gate must not accept work. The *reusable* gate keeps its
+# soft-skip (verify_gate.py still returns skipped without raising); this set
+# is the review-acceptance posture, so "gate could not run" fail-closes
+# here regardless of VERIFY_GATE_STRICT.
 BLOCKING_CLASSES = frozenset({
     "runtime_failure",
     "not_executable",
     "timeout",
     "verify_failed",
     "verify_gate_error",
+    "verification_skipped",
 })
 
 # Runtime errors that usually mean the snippet needs context the standalone
@@ -590,8 +597,11 @@ def _run_two_judge_review(
     # failures are CRITICAL (auto-veto): the repo's declared contract failing
     # on the actual checkout is hard execution evidence, not model opinion.
     # A skipped gate (no checkout path / no Nix / no declared commands) is a
-    # LOUD LOW advisory — never a fabricated pass; VERIFY_GATE_STRICT=1
-    # escalates the skip to a veto (cannot pass if we cannot run).
+    # LOUD LOW advisory — never a fabricated pass — and, because
+    # verification_skipped is in BLOCKING_CLASSES, it also vetoes acceptance
+    # in the default posture (issue #139 C4): cannot pass if we cannot run.
+    # VERIFY_GATE_STRICT=1 additionally escalates the skip's severity to
+    # CRITICAL so the finding itself is unmissable in the review output.
     # Set REVIEW_RUN_VERIFY_GATE=0 to disable entirely (hermetic unit runs).
     build_findings: list = []
     verification_output: str = ""

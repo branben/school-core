@@ -105,9 +105,12 @@ def test_build_verify_real_failure_vetoes_review(monkeypatch, tmp_path):
     assert "SyntaxError" in bag["verification"]
 
 
-def test_build_verify_skipped_is_advisory_not_veto(monkeypatch, tmp_path):
-    """A skipped gate (no Nix / no declared commands) is a loud LOW advisory:
-    it must not fabricate a pass, but it must not reject either."""
+def test_build_verify_skipped_vetoes_review(monkeypatch, tmp_path):
+    """A skipped gate (no Nix / no declared commands) is a loud LOW advisory
+    that must not fabricate a pass — and, since the C4 posture fix (issue
+    #139 / SCH-23), it must not accept either: the default review posture
+    treats "gate could not run" as non-accepting, so the reusable gate keeps
+    its soft-skip while review acceptance fail-closes on the class."""
     vg = {
         "passed": False,
         "skipped": True,
@@ -116,7 +119,8 @@ def test_build_verify_skipped_is_advisory_not_veto(monkeypatch, tmp_path):
     }
     result = _review_with_build_gate(monkeypatch, tmp_path, vg)
 
-    assert result["accepted"] is True
+    assert result["accepted"] is False
+    assert result["has_blocking_finding"] is True
     finding = _finding(result, "verification_skipped")
     assert finding is not None
     assert finding["severity"] == "LOW"
@@ -136,15 +140,17 @@ def test_build_verify_passed_adds_positive_evidence(monkeypatch, tmp_path):
     assert '"passed": true' in bag.get("verification", "")
 
 
-def test_build_verify_no_repo_path_is_loudly_skipped(monkeypatch, tmp_path):
-    """No resolvable checkout records a visible soft-skip, not a silent pass."""
+def test_build_verify_no_repo_path_is_loudly_skipped_and_refused(monkeypatch, tmp_path):
+    """No resolvable checkout records a visible soft-skip, not a silent pass —
+    and since the C4 posture fix it also refuses acceptance: an unrunnable
+    gate can never be evidence for accepting work (issue #139)."""
     def _boom(*args, **kwargs):
         raise AssertionError("run_verify_gate must not be called without a repo path")
 
     monkeypatch.setattr("src.core.director.run_verify_gate", _boom)
     result = _review_with_build_gate(monkeypatch, None, None)
 
-    assert result["accepted"] is True
+    assert result["accepted"] is False
     assert result["build_verification"] is not None
     finding = _finding(result, "verification_skipped")
     assert finding is not None
