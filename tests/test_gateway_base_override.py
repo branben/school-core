@@ -80,6 +80,11 @@ def test_request_url_follows_the_env_override(monkeypatch):
         seen["url"] = getattr(req, "full_url", str(req))
         return _Resp()
 
+    # Credential-independent by construction: this test asserts the URL, not
+    # the auth. Without the stub the call raises on a machine that has no API
+    # key at all - which is exactly what a fresh checkout looks like (the
+    # second-machine baseline hit this and reported it as a failure).
+    monkeypatch.setattr(executor, "_resolve_api_key", lambda: "test-token-not-a-secret")
     monkeypatch.setattr(executor.urllib.request, "urlopen", fake_urlopen)
     executor._omniroute_call("combo/x", [{"role": "user", "content": "hi"}], 30)
     assert seen["url"].startswith("https://tunnel.example.com/v1/"), seen
