@@ -13,9 +13,27 @@ from src.crew.budget_envelope import BudgetEnvelope, BudgetExhausted
 from src.crew.retry_loop import RetryLoop, PhaseResult, RepairPrompt
 from src.crew.run_record import RunRecorder
 from src.crew.review_criteria import create_review_result, ReviewResult
+from src.crew.tool_metrics import ToolCallMetrics
 
 
 PHASES = ["prime", "plan", "implement", "validate", "review", "pr"]
+
+
+def _model_of(metrics, transport) -> str:
+    """The model that served a phase, from the source that actually knows.
+
+    The per-call sink first: `call_model` builds a transport UNDERNEATH this
+    orchestrator whenever none was configured, so `self.transport` is None on
+    the normal path and reading it alone records a blank model for real,
+    traced traffic (school-core-smt3). The transport is the fallback for a
+    caller that supplied one; `""` then means "not recorded".
+    """
+    name = getattr(metrics, "model_used", "") if metrics is not None else ""
+    if name:
+        return str(name)
+    if transport is None:
+        return ""
+    return str(getattr(transport, "model", "") or "")
 
 
 class PhaseOrchestrator:
@@ -77,6 +95,12 @@ class PhaseOrchestrator:
 
         def _phase_fn():
             start = time.monotonic()
+            # Per-ATTEMPT sink, created here and not outside: a retry must not
+            # be able to report the previous attempt's traffic. The transport
+            # writes this call's counts into it, so the numbers survive a raise
+            # and are visible even when the transport was built underneath us
+            # by call_model (school-core-fosu).
+            metrics = ToolCallMetrics()
             # Zero the transport's tool counters before the call. The counters
             # are only written by complete_with_tools, so without this a phase
             # that routes elsewhere (A2A, or a plain call) would report the
@@ -97,28 +121,25 @@ class PhaseOrchestrator:
                     phase=phase,
                     transport=self.transport,
                     root=self.root,
+                    metrics=metrics,
                     **kwargs,
                 )
                 dur = time.monotonic() - start
                 tokens = max(1, len(str(out)) // 4)
-                tool_calls = (
-                    getattr(self.transport, "last_tool_calls_made", 0)
-                    if self.transport is not None else 0
-                )
-                read_tools_used = (
-                    bool(getattr(self.transport, "last_read_tools_used", False))
-                    if self.transport is not None else False
-                )
+                tool_calls, read_tools_used = self._phase_tool_metrics(metrics)
                 self.budget.charge(phase, tokens)
                 self.recorder.record_phase(
                     phase,
-                    model_used=getattr(self.transport, "model", "") if self.transport else "",
-                    tokens_in=estimated_tokens,
+                    model_used=_model_of(metrics, self.transport),
+                    tokens_in=int((getattr(metrics, "usage", None) or {})
+                                  .get("prompt_tokens") or estimated_tokens),
                     tokens_out=tokens,
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
                     success=True,
                     duration_seconds=dur,
+                    budget_fallback=bool(
+                        getattr(metrics, "budget_fallback", False)),
                 )
                 # Review criteria evaluation for the review phase.
                 if phase == "review":
@@ -129,26 +150,56 @@ class PhaseOrchestrator:
                 )
             except Exception as exc:
                 dur = time.monotonic() - start
-                # Capture the traffic the FAILED phase actually made. The
-                # counters are read HERE, in the exception path, because a phase
-                # that raises mid-transport has still served several tool calls
+                # Capture the traffic the FAILED phase actually made. The counts
+                # are read HERE, in the exception path, because a phase that
+                # raises mid-transport has still served several tool calls
                 # (school-core-as12). Recording 0 understates precisely the runs
                 # whose traffic matters most for diagnosis.
-                tool_calls = (
-                    getattr(self.transport, "last_tool_calls_made", 0)
-                    if self.transport is not None else 0
-                )
-                read_tools_used = (
-                    bool(getattr(self.transport, "last_read_tools_used", False))
-                    if self.transport is not None else False
-                )
+                tool_calls, read_tools_used = self._phase_tool_metrics(metrics)
+                # The failed phase must also say WHICH model failed and what it
+                # cost. `model_used` was written only on the success path, so
+                # every failure in every run record was blank - and a blank
+                # field answers nothing, so the next investigation cross-tabbed
+                # "failure" against "has a model name" and learned only that
+                # failures are failures (school-core-smt3). The transport knows
+                # the usage of its last exchange; use it.
+                # The sink is the only source that survives a transport built
+                # UNDERNEATH this orchestrator - which is the normal case, so
+                # reading `self.transport` alone left the field blank in
+                # production as well as in tests.
+                usage = (getattr(metrics, "usage", None)
+                         or getattr(self.transport, "last_usage", None) or {})
+                try:
+                    tokens_in = int(usage.get("prompt_tokens")
+                                    or estimated_tokens)
+                    tokens_out = int(usage.get("completion_tokens") or 0)
+                except (AttributeError, TypeError, ValueError):
+                    tokens_in, tokens_out = estimated_tokens, 0
                 self.recorder.record_phase(
                     phase, success=False, failure_reason=str(exc),
                     duration_seconds=dur,
+                    model_used=_model_of(metrics, self.transport),
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
                 )
-                raise
+                # Build the failed result HERE, where the counters are known,
+                # and RETURN it. The retry loop constructs its own failure
+                # result (src/crew/retry_loop.py:159-167) with no knowledge of
+                # the transport, so it filled tool_calls_made=0 - the record
+                # said 14-17 while the result handed to the caller said 0. Two
+                # artifacts of ONE event, disagreeing, and nothing compared them
+                # (school-core-pffo). One construction site, and it knows the
+                # truth. The error string is byte-identical to the one
+                # retry_loop builds, so the transient-retry check below and
+                # every consumer see no change.
+                return PhaseResult(
+                    phase=phase, success=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    duration_seconds=dur,
+                    tool_calls_made=tool_calls,
+                )
 
         result = self.retry_loop.run_phase(phase, _phase_fn)
         # Phase-level retry on transient transport errors (one retry). This
@@ -163,6 +214,27 @@ class PhaseOrchestrator:
             result = self.retry_loop.run_phase(phase, _phase_fn)
         self.results[phase] = result
         return result
+
+    def _phase_tool_metrics(self, metrics: ToolCallMetrics) -> tuple[int, bool]:
+        """The tool-call count for the call that just ran.
+
+        The per-call sink wins once a transport has written to it: it is the
+        only source that survives both a raising call and a transport this
+        orchestrator does not hold. A model seam that never reaches a transport
+        - a stub in a test, or an A2A route - leaves the sink unclaimed
+        (``recorded`` stays False), and the transport's legacy attribute, zeroed
+        before the call, is then the fallback. Keeping both is deliberate: the
+        sink is the authoritative reader, the attribute is the back-compat one,
+        and ``recorded`` is what distinguishes them.
+        """
+        if metrics.recorded:
+            return metrics.tool_calls, metrics.read_tools_used
+        if self.transport is not None:
+            return (
+                int(getattr(self.transport, "last_tool_calls_made", 0) or 0),
+                bool(getattr(self.transport, "last_read_tools_used", False)),
+            )
+        return 0, False
 
     def _evaluate_review(self, output: str) -> ReviewResult:
         if self.review_parser is not None:

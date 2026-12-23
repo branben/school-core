@@ -475,6 +475,11 @@ class TestRepeatedFailureDetection:
             _wants_tool("c3", "list_dir", {"path": "."}),
             _wants_tool("c4", "list_dir", {"path": "."}),
             _wants_tool("c5", "list_dir", {"path": "."}),
+            # The 6th response is the forced-text turn: the budget of 5 is
+            # spent, the transport asks once more WITHOUT tools, and the model
+            # asks for a tool anyway - so the loop raises the budget error
+            # instead of the fake running dry (school-core-smt3).
+            _wants_tool("c6", "list_dir", {"path": "."}),
         ])
         t = _transport(up, max_tool_turns=5)
         tools = ToolRegistry(root=tmp_path)

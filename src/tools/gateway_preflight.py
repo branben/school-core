@@ -42,9 +42,24 @@ from typing import Callable, Optional, Tuple
 
 # Default probe target. Mirrors executor.OMNIROUTE_BASE's host:port — the same
 # process serves /v1 and /a2a, so one probe covers both transports.
-DEFAULT_GATEWAY_URL = os.environ.get(
-    "OMNIROUTE_BASE_URL", "http://localhost:20128/v1"
-).rstrip("/") + "/models"
+def default_gateway_url() -> str:
+    """The endpoint the preflight probes.
+
+    It MUST be the same base the crew calls, or the preflight reports a
+    healthy gateway while every real call goes somewhere else - a false
+    green. ``OMNIROUTE_BASE`` is the crew's variable; ``OMNIROUTE_BASE_URL``
+    is the legacy spelling, kept as a fallback.
+    """
+    return (
+        os.environ.get("OMNIROUTE_BASE")
+        or os.environ.get("OMNIROUTE_BASE_URL")
+        or "http://localhost:20128/v1"
+    ).rstrip("/") + "/models"
+
+
+# Kept for backwards compatibility. Call ``default_gateway_url()`` so the
+# value follows the environment at CALL time, not import time.
+DEFAULT_GATEWAY_URL = default_gateway_url()
 
 # Deliberately short. A preflight is allowed to be wrong-but-fast; a hung
 # preflight is strictly worse than no preflight.
@@ -166,7 +181,7 @@ def check_gateway(
     another failure mode to handle at the call site. ``detail`` is short and
     log-ready.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail, _ = _probe_outcome(target, timeout)
     return healthy, detail
 
@@ -197,7 +212,7 @@ def check_gateway_with_warmup(
     Each probe gets the full short ``timeout`` independently; the budget is never
     summed into one long hang.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail, retryable = _probe_outcome(target, timeout)
     if healthy or not retryable:
         return healthy, detail
@@ -218,7 +233,7 @@ def require_gateway(
     The message names the target and the reason so a CI log line is actionable
     without opening the source.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail = check_gateway(url=target, timeout=timeout)
     if not healthy:
         raise GatewayDown(
@@ -238,7 +253,7 @@ def main() -> int:
     exactly where a cold gateway must not be mistaken for a dead one.
     """
     healthy, detail = check_gateway_with_warmup()
-    payload = {"gateway": DEFAULT_GATEWAY_URL, "healthy": healthy, "detail": detail}
+    payload = {"gateway": default_gateway_url(), "healthy": healthy, "detail": detail}
     print(json.dumps(payload))
     if not healthy:
         print(

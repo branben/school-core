@@ -168,6 +168,30 @@ def disable_live_vault(monkeypatch):
     monkeypatch.delenv("OBSIDIAN_SOCKS5", raising=False)
 
 
+def _model_gateway_ports() -> set:
+    """Ports that carry the model gateway: the default AND any env override.
+
+    The gateway base is env-overridable now (a container or a tunnelled
+    gateway), so refusing only port 20128 would let an unpatched test open a
+    real socket to a REMOTE gateway. Resolved at connect time so a test that
+    sets the env is guarded by the value it set.
+    """
+    ports = {20128}
+    try:
+        from urllib.parse import urlparse
+
+        from src.crew.executor import omniroute_base
+        parsed = urlparse(omniroute_base())
+        # `.port` is None unless the URL spells the port out, so fall back to
+        # the scheme default (https://host/v1 -> 443).
+        port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
+        if port:
+            ports.add(port)
+    except Exception:
+        pass
+    return ports
+
+
 @pytest.fixture(autouse=True)
 def block_live_model_calls(monkeypatch, request):
     """Make the live model endpoint unreachable from tests.
@@ -219,12 +243,12 @@ def block_live_model_calls(monkeypatch, request):
         )
 
     def _guarded_connect(self, address, *args, **kwargs):
-        if _port_of(address) == 20128:
+        if _port_of(address) in _model_gateway_ports():
             raise _refuse(address)
         return real_connect(self, address, *args, **kwargs)
 
     def _guarded_connect_ex(self, address, *args, **kwargs):
-        if _port_of(address) == 20128:
+        if _port_of(address) in _model_gateway_ports():
             raise _refuse(address)
         return real_connect_ex(self, address, *args, **kwargs)
 

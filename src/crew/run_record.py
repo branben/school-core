@@ -33,6 +33,10 @@ class PhaseRecord:
     success: bool = False
     failure_reason: str = ""
     quality_score: float = 0.0
+    #: True when the phase succeeded only because the transport asked once
+    #: more with no tools advertised, after the tool budget was spent. A
+    #: rescued success is not the same as an earned one (school-core-smt3).
+    budget_fallback: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -107,6 +111,7 @@ class RunRecorder:
         success: bool = False,
         failure_reason: str = "",
         quality_score: float = 0.0,
+        budget_fallback: bool = False,
         duration_seconds: float = 0.0,
     ) -> PhaseRecord:
         """Record a phase execution in the current run."""
@@ -129,6 +134,7 @@ class RunRecorder:
             success=success,
             failure_reason=failure_reason,
             quality_score=quality_score,
+            budget_fallback=budget_fallback,
         )
         self._current.add_phase(record)
         return record

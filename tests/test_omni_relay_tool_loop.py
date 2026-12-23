@@ -185,10 +185,14 @@ def test_path_escape_is_refused_and_visible(tmp_path):
 
 
 def test_runaway_tool_loop_raises_rather_than_looping_forever(tmp_path):
+    # The bound is UNCHANGED at 3: the forced-text turn is turn 4 (index 3),
+    # the model still asks for a tool, and the loop raises as before. The
+    # script is longer than the bound so the fake never runs dry.
     up = FakeUpstream([_wants_tool("c", "list_dir", {"path": "."})] * 50)
     t = _transport(up, max_tool_turns=3)
-    with pytest.raises(TransportError):
+    with pytest.raises(TransportError) as exc_info:
         t.complete_with_tools("go", ToolRegistry(root=tmp_path))
+    assert "turns" in str(exc_info.value)
 
 
 def test_truncation_mid_loop_is_still_a_fault(tmp_path):

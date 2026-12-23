@@ -1,0 +1,55 @@
+"""Per-call tool-call counters (school-core-fosu).
+
+Why this exists
+---------------
+`OmniRouteTransport.last_tool_calls_made` and `.last_read_tools_used` are
+shared mutable fields on the transport instance. Two problems follow:
+
+1. A caller that did not BUILD the transport cannot see them. The
+   orchestrator passes `transport=None` when no transport is configured, and
+   `call_model` then constructs one from the environment and serves tools on a
+   transport the orchestrator never holds - so the phase reports 0 tool calls
+   for traffic that really happened.
+2. Two calls on ONE transport instance overwrite each other. Each call resets
+   the fields on entry, so an interleaved second call erases the first call's
+   count before the first call's caller reads it.
+
+`ToolCallMetrics` is the per-call sink: the caller creates one, hands it down
+the call path, and reads the numbers that belong to THAT call - even if the
+call raised, and even if the transport was built underneath it.
+
+`recorded` carries the tri-state that the bare int cannot: "0 tool calls" and
+"nobody recorded anything" are different facts, and a reader that confuses them
+reports a lie.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class ToolCallMetrics:
+    """Counts for ONE completion call. Written by the transport, read by the caller."""
+
+    #: True once a transport has taken responsibility for this sink for its
+    #: call. A reader must not treat `tool_calls == 0` as a measurement unless
+    #: this is set.
+    recorded: bool = False
+    tool_calls: int = 0
+    read_tools_used: bool = False
+    #: The model the transport actually served this call with. Written by the
+    #: transport, so a caller that did not build the transport can still name
+    #: the model in a FAILED phase's record (school-core-smt3). Empty means
+    #: "not recorded", never "no model".
+    model_used: str = ""
+    #: The upstream `usage` object of the last exchange, when one arrived.
+    usage: dict | None = None
+    #: True when the answer came from the FORCED-TEXT turn - the tool budget
+    #: was spent and the transport asked once more with no tools advertised.
+    #: The phase SUCCEEDED, but it was rescued rather than earned, and the
+    #: record must say so instead of reporting a plain success
+    #: (school-core-smt3).
+    budget_fallback: bool = False
+
+
+__all__ = ["ToolCallMetrics"]

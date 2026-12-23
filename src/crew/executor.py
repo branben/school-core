@@ -14,6 +14,27 @@ except Exception:  # pragma: no cover
 
 OMNIROUTE_BASE = "http://localhost:20128/v1"
 A2A_BASE = "http://localhost:20128/a2a"
+
+
+def _resolve_base(env_name: str, default: str) -> str:
+    """The configured base for a gateway transport.
+
+    Env-overridable so a gateway that is NOT on this host works: a container
+    cannot see the operator's localhost, and a tunnelled gateway has a public
+    URL. Unset or blank keeps the historical default byte-identical.
+    """
+    raw = (os.environ.get(env_name) or "").strip()
+    return raw.rstrip("/") if raw else default
+
+
+def omniroute_base() -> str:
+    """The OpenAI-compatible base the crew calls (default: local gateway)."""
+    return _resolve_base("OMNIROUTE_BASE", OMNIROUTE_BASE)
+
+
+def a2a_base() -> str:
+    """The A2A base the crew falls back to (default: local gateway)."""
+    return _resolve_base("A2A_BASE", A2A_BASE)
 # Env-only credential. There is deliberately NO baked-in fallback: a default
 # key in source would leak to anyone with the repository (one shipped here
 # before and had to be rotated). Fail loudly at use time when unset.
@@ -27,6 +48,19 @@ COMBO_MAP = {
     "executor": "auto/best-free",
     "reviewer": "auto/best-free",
     "browser": "auto/best-free",
+    # Free routes that answer a TOOL-CALL request (measured 2026-12-22).
+    # They are candidates, not defaults: the router's epsilon-greedy bandit
+    # explores/exploits them and their outcomes get RECORDED - which is
+    # impossible for a combo outside this pool (record_outcome drops unknown
+    # combos). Listed first so that, when a combo retires, the point-of-use
+    # fallback prefers a known-live route over a retired one.
+    "auto/best-coding": "auto/best-coding",
+    "openrouter/auto": "openrouter/auto",
+    "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/poolside/laguna-xs-2.1": "nvidia/poolside/laguna-xs-2.1",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "groq/qwen3.8-27b": "groq/qwen3.8-27b",
     "agy/gemini-3.5-flash-high": "agy/gemini-3.5-flash-high",
     "agy/claude-sonnet-4-6": "agy/claude-sonnet-4-6",
     "mistral/mistral-small-latest": "mistral/mistral-small-latest",
@@ -36,27 +70,94 @@ COMBO_MAP = {
     "a2a-agent": "a2a/antigravity",
 }
 
+#: The pool the crew falls back to when every other candidate is retired.
+#: It is a POOL, not a slug: it fans out across providers, so one dead
+#: connection inside it is one failure, not the whole route (school-core-smt3).
+SAFE_DEFAULT_COMBO = "auto/best-free"
+
+#: Where the fleet health ledger lives. Overridable so tests are hermetic and
+#: never read the operator's real home directory.
+LEDGER_PATH_ENV = "MODEL_PROBE_LEDGER"
+DEFAULT_LEDGER_PATH = "~/.hermes/fleet/model-probe.json"
+
+
+def _ledger_path() -> str:
+    return os.path.expanduser(
+        os.environ.get(LEDGER_PATH_ENV) or DEFAULT_LEDGER_PATH)
+
+
+def _load_ledger() -> dict:
+    """The fleet health ledger, or {} when it is missing or unreadable.
+
+    An absent ledger means "we know nothing", which is NOT the same as
+    "everything is broken" - so it must not remove candidates.
+    """
+    try:
+        path = _ledger_path()
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _is_retired(combo: str, ledger: dict) -> bool:
+    entry = ledger.get(combo)
+    return isinstance(entry, dict) and entry.get("verdict") == "retired"
+
+
 def filter_healthy_combos(combos: list[str]) -> list[str]:
     """Filter out combos known to be retired/unhealthy.
 
-    Checks the fleet ledger for retired models and removes them.
-    Falls back to returning all combos if the ledger is unavailable.
+    Reads the fleet ledger (`MODEL_PROBE_LEDGER`, default
+    `~/.hermes/fleet/model-probe.json`). With no ledger, or an empty one, the
+    input is returned unchanged: not knowing is not the same as knowing a
+    candidate is broken.
+
+    When EVERY candidate is retired, the retired list is NOT returned - that
+    would send traffic to known-dead credentials. The pool fallback is used
+    instead, because a pool fans out across providers instead of pinning one
+    expired key.
     """
-    try:
-        ledger_path = os.path.expanduser("~/.hermes/fleet/model-probe.json")
-        if not os.path.exists(ledger_path):
-            return combos
-        with open(ledger_path, encoding="utf-8") as fh:
-            ledger = json.load(fh)
-        healthy = []
-        for combo in combos:
-            entry = ledger.get(combo, {})
-            if entry.get("verdict") == "retired":
-                continue
-            healthy.append(combo)
-        return healthy if healthy else combos
-    except Exception:
+    ledger = _load_ledger()
+    if not ledger:
         return combos
+    healthy = [c for c in combos if not _is_retired(c, ledger)]
+    if healthy:
+        return healthy
+    if not _is_retired(SAFE_DEFAULT_COMBO, ledger):
+        return [SAFE_DEFAULT_COMBO]
+    return combos
+
+
+def _healthy_combo(combo: str) -> str:
+    """The combo to actually serve: never a retired one when a live one exists.
+
+    `select_combo` keeps its contract (it returns what the router chose, and
+    the router's experience stays recorded against that choice). This is the
+    check at the point of USE - the combo that leaves the building. A retired
+    slug answers 401, and it was reachable because the router's candidate
+    pool is every value in COMBO_MAP (school-core-smt3).
+    """
+    ledger = _load_ledger()
+    if not ledger or not _is_retired(combo, ledger):
+        return combo
+    try:
+        from src.core.router_experience import combo_candidates_from
+        candidates = combo_candidates_from(COMBO_MAP)
+    except Exception:
+        candidates = []
+    alternatives = [c for c in candidates
+                    if c != combo
+                    and not c.startswith("a2a/")
+                    and not _is_retired(c, ledger)]
+    if alternatives:
+        return alternatives[0]
+    if not _is_retired(SAFE_DEFAULT_COMBO, ledger):
+        return SAFE_DEFAULT_COMBO
+    return combo
 
 
 # LoRA adapter keys are dynamically resolved at call_model time.
@@ -226,7 +327,7 @@ def _omniroute_call(combo: str, messages: list, timeout: int, tools=None) -> dic
         if isinstance(tools, (list, tuple)):
             body["tools"] = list(tools)
     req = urllib.request.Request(
-        f"{OMNIROUTE_BASE}/chat/completions",
+        f"{omniroute_base()}/chat/completions",
         data=json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
@@ -289,7 +390,7 @@ def _a2a_call(
         "params": params,
     }
     req = urllib.request.Request(
-        A2A_BASE,
+        a2a_base(),
         data=json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
@@ -354,7 +455,7 @@ def _a2a_poll(task_id: str, timeout: int = 120) -> str:
             "params": {"id": task_id},
         }
         req = urllib.request.Request(
-            A2A_BASE,
+            a2a_base(),
             data=json.dumps(body).encode(),
             headers={
                 "Content-Type": "application/json",
@@ -403,7 +504,7 @@ def cloud_available() -> bool:
     """Check if cloud (OmniRoute) is reachable. Returns False on any error."""
     try:
         req = urllib.request.Request(
-            f"{OMNIROUTE_BASE}/models",
+            f"{omniroute_base()}/models",
             headers={
                 "Authorization": f"Bearer {_resolve_api_key()}",
                 "User-Agent": "OpenCode/1.0",
@@ -427,6 +528,7 @@ def call_model(
     root=None,
     task_description: Optional[str] = None,
     extra_context: Optional[str] = None,
+    metrics=None,
 ) -> str:
     # Resolve LoRA adapter: if agent_name is "lora-{domain}", prepend
     # an adapter activation prefix to the system prompt and call the
@@ -513,7 +615,17 @@ def call_model(
     combo = select_combo(agent_name, tool_augmented=bool(phase and phase_tools))
     if not combo:
         raise ExecutorError(f"Unknown agent '{agent_name}' — no combo mapped")
-
+    # The combo that leaves the building must be a live one. The router's
+    # candidate pool is every value in COMBO_MAP, and the fleet ledger marks
+    # several of those retired (expired keys -> 401). The router keeps its own
+    # contract and its experience record; this is the check at the point of
+    # USE (school-core-smt3).
+    healthy = _healthy_combo(combo)
+    if healthy != combo:
+        combo = healthy
+        _LAST_SELECTED_COMBO[agent_name] = combo
+    if metrics is not None:
+        metrics.model_used = combo
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
@@ -536,9 +648,13 @@ def call_model(
         t = transport
         if t is None:
             # Try to construct from env; fall back to _omniroute_call on failure.
+            # The transport is pinned to the SELECTED combo. Building it
+            # without a model used the transport's own default - a slug the
+            # fleet ledger marks retired - so the router's choice was ignored
+            # and the request went to a dead credential (school-core-smt3).
             try:
                 from src.tools.omni_relay import OmniRouteTransport
-                t = OmniRouteTransport.from_env()
+                t = OmniRouteTransport.from_env(model=combo)
             except Exception:
                 t = None
         if t is not None:
@@ -582,7 +698,10 @@ def call_model(
                     eff_prompt = prompt
                     if phase_system_text:
                         eff_prompt = phase_system_text + "\n\n" + prompt
-                    out = t.complete_with_tools(eff_prompt, reg)
+                    # `metrics` is the caller's per-call sink. Passing it is what
+                    # lets the orchestrator see the traffic even when IT did not
+                    # build the transport (school-core-fosu).
+                    out = t.complete_with_tools(eff_prompt, reg, metrics=metrics)
                     if isinstance(out, (bytes, bytearray)):
                         return out.decode("utf-8", errors="replace")
                     return str(out)

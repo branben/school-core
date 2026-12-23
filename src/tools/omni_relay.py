@@ -47,6 +47,7 @@ from src.tools.omni_relay_tools import (  # noqa: E402
     build_tool_request,
     TOOL_DEFINITIONS,
 )
+from src.crew.tool_metrics import ToolCallMetrics  # noqa: E402
 
 __all__ = [
     "OmniRouteTransport",
@@ -326,6 +327,11 @@ class OmniRouteTransport:
         #: Tool usage tracking for the last complete_with_tools call.
         self.last_tool_calls_made: int = 0
         self.last_read_tools_used: bool = False
+        #: True when the last call's answer came from the forced-text turn
+        #: (the tool budget was spent and the model was asked to answer with
+        #: no tools advertised). A rescued answer is still an answer, but it
+        #: is not the same as an earned one (school-core-smt3).
+        self.last_budget_fallback: bool = False
 
     def __repr__(self) -> str:
         return (
@@ -463,6 +469,7 @@ class OmniRouteTransport:
 
     def complete_with_tools(
         self, prompt: str, tools: Any, *, max_turns: int | None = None,
+        metrics: ToolCallMetrics | None = None,
     ) -> bytes:
         """Run a bounded tool loop on this transport and return the answer.
 
@@ -501,24 +508,52 @@ class OmniRouteTransport:
         messages: list[dict[str, Any]] = [
             {"role": "user", "content": prompt}]
 
-        # Reset tool usage tracking for this call.
+        # Reset tool usage tracking for this call. These two fields stay for the
+        # `evidence` snapshot, but they are shared by every call on this
+        # transport - a reader that needs ITS OWN call's numbers reads
+        # `metrics` instead (school-core-fosu).
         self.last_tool_calls_made = 0
         self.last_read_tools_used = False
+        self.last_budget_fallback = False
+        if metrics is not None:
+            # Claim the sink on ENTRY, not on exit. A call that raises has still
+            # made the tool calls it made, and its caller must be able to read
+            # them (school-core-as12 / school-core-pffo).
+            metrics.recorded = True
+            metrics.tool_calls = 0
+            metrics.read_tools_used = False
+            metrics.budget_fallback = False
+            # The model is pinned on this transport, so it is known on ENTRY:
+            # a failed phase can name the model that failed (school-core-smt3).
+            metrics.model_used = self.model
         # Track tool call history for repeated-failure detection.
         _call_history: dict[str, int] = {}  # "name:args" -> count
         _call_results: dict[str, str] = {}  # "name:args" -> last result
 
-        for _turn in range(limit):
+        # The tool budget is `limit` turns. ONE more request is allowed after
+        # it, and that request advertises NO tools: the model is asked to
+        # answer in plain text instead of asking for another tool. A model
+        # that never emits a final text turn used to make us throw away
+        # `limit` turns of real work and record the phase as failed; now the
+        # same work is asked for as a summary. If it asks for tools anyway,
+        # the loop still fails closed with the message it always produced
+        # (school-core-smt3).
+        for _turn in range(limit + 1):
+            last_budget_turn = _turn >= limit
             body = build_tool_request(
                 operation="complete",
                 prompt=prompt,
                 model=self.model,          # pinned, never caller-supplied
                 max_tokens=self.max_tokens,
-                tools=schemas,
+                tools=None if last_budget_turn else schemas,
                 messages=messages,
             )
             parsed = self._exchange(body)
             choice = _first_choice(parsed)
+            if metrics is not None:
+                # Whatever happens next, the sink holds the usage of the LAST
+                # exchange that really happened (school-core-smt3).
+                metrics.usage = parsed.get("usage")
 
             finish = choice.get("finish_reason")
             if finish == "length":
@@ -537,19 +572,41 @@ class OmniRouteTransport:
                     raise TransportError("upstream returned no content")
                 self.returned_model = parsed.get("model")
                 self.last_usage = parsed.get("usage")
+                if last_budget_turn:
+                    # This answer came from the FORCED-TEXT turn: the tool
+                    # budget was spent and the model was asked to answer with
+                    # no tools advertised. It is a real answer, but it was
+                    # RESCUED rather than earned - and two independent
+                    # reviewers flagged that reporting it as a plain success
+                    # hides the failure underneath (school-core-smt3).
+                    self.last_budget_fallback = True
+                    if metrics is not None:
+                        metrics.budget_fallback = True
                 return content.encode("utf-8")
 
             calls = message.get("tool_calls")
             if not isinstance(calls, list) or not calls:
                 raise TransportError(
                     "upstream asked for tools but sent none")
-            # Track tool usage for enforcement and metrics.
+            if last_budget_turn:
+                # The tools were withdrawn on this turn and the model asked for
+                # them anyway. Fail closed, with the message this loop has
+                # always produced for an exhausted budget.
+                raise TransportError(
+                    f"tool loop exceeded {limit} turns without a final answer")
+            # Track tool usage for enforcement and metrics. The per-call sink is
+            # incremented HERE, so two calls on one transport instance cannot
+            # read each other's counts (school-core-fosu).
             self.last_tool_calls_made += len(calls)
+            if metrics is not None:
+                metrics.tool_calls += len(calls)
             for c in calls:
                 fn = c.get("function", {}) if isinstance(c, dict) else {}
                 name = fn.get("name", "") if isinstance(fn, dict) else ""
                 if name in ("read_file", "search", "list_dir"):
                     self.last_read_tools_used = True
+                    if metrics is not None:
+                        metrics.read_tools_used = True
             # The assistant turn that made the calls is part of the
             # conversation. Dropping it leaves the upstream looking at a
             # tool result answering a call it never made.
@@ -595,6 +652,26 @@ class OmniRouteTransport:
         raise TransportError(
             f"tool loop exceeded {limit} turns without a final answer")
 
+    @classmethod
+    def from_env(cls, **over: Any) -> "OmniRouteTransport":
+        """Build a transport using `OMNIROUTE_API_KEY` from the environment.
+
+        The key is read here and nowhere else, so it never has to be threaded
+        through a config file, a command line, or a payload.
+
+        This is a CLASSMETHOD, and that is load-bearing: executor.call_model
+        constructs its fallback transport with `OmniRouteTransport.from_env()`
+        (src/crew/executor.py:541). While this was only a module-level function
+        that attribute did not exist, the call raised `AttributeError`, and the
+        surrounding bare `except Exception` swallowed it - so the "or can be
+        constructed" branch was DEAD and every such phase silently fell through
+        to the tool-less `_omniroute_call` path instead of being served tools.
+        """
+        key = os.environ.get("OMNIROUTE_API_KEY", "")
+        if not key:
+            raise TransportError("OMNIROUTE_API_KEY is not set")
+        return cls(api_key=key, **over)
+
 
 # The read-only tool registry lives in `omni_relay_tools` (it is the largest
 # part of this capability and reads better on its own). It is imported at the
@@ -603,12 +680,10 @@ class OmniRouteTransport:
 
 
 def from_env(**over: Any) -> OmniRouteTransport:
-    """Build a transport using `OMNIROUTE_API_KEY` from the environment.
+    """Module-level alias for `OmniRouteTransport.from_env`.
 
-    The key is read here and nowhere else, so it never has to be threaded
-    through a config file, a command line, or a payload.
+    Kept because callers import the name directly
+    (`tests/test_omni_relay_live.py`). The implementation and its rationale live
+    on the classmethod, so there is one behaviour, not two.
     """
-    key = os.environ.get("OMNIROUTE_API_KEY", "")
-    if not key:
-        raise TransportError("OMNIROUTE_API_KEY is not set")
-    return OmniRouteTransport(api_key=key, **over)
+    return OmniRouteTransport.from_env(**over)

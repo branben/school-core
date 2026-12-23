@@ -419,3 +419,59 @@ def test_live_full_value_is_opt_in_and_the_module_default_is_empty():
     finally:
         if env_backup is not None:
             os.environ["OMNIROUTE_PAID_MODEL"] = env_backup
+
+
+# ── school-core-sbxx: the cross-device quarantine fallback ───────────────────
+
+def test_quarantine_cross_device_fallback_keeps_marker_and_bytes(tmp_path, monkeypatch):
+    """school-core-sbxx AC-1/AC-2: the copy+unlink fallback still quarantines.
+
+    ``os.replace`` raises ``OSError`` when the registry and its quarantine land
+    on different filesystems. AC-2 of school-core-7f27 ("a failure to move the
+    registry still leaves the marker in place") was previously satisfied only by
+    construction: the branch was ``# pragma: no cover`` and no test drove it.
+
+    Three facts must hold together, and each is a different failure mode:
+      (a) the marker exists - the fail-closed state survives the failed MOVE;
+      (b) the registry bytes survive in the quarantine - corruption is
+          quarantined, not destroyed;
+      (c) ``_load_runs`` still raises ``CrewRegistryCorrupt`` - a quarantine
+          fault must never be swallowed into an empty fleet.
+
+    Only the registry's own rename is failed. The marker write also uses
+    ``os.replace`` (tmp -> marker) and must keep working, otherwise the test
+    would be proving the wrong branch.
+    """
+    from src.crew import crew_dispatch as cd
+
+    registry = tmp_path / "crew_runs.json"
+    original = b"{ this is not json"
+    registry.write_bytes(original)
+    real_replace = os.replace
+
+    def _cross_device(src, dst, *a, **kw):
+        if Path(src) == registry:
+            raise OSError(18, "Cross-device link")
+        return real_replace(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "replace", _cross_device)
+
+    with pytest.raises(cd.CrewRegistryCorrupt):
+        cd._load_runs(registry)
+
+    marker = registry.with_name(f"{registry.name}.corrupt")
+    assert marker.exists(), (
+        "a failed MOVE lost the marker: the fail-closed state did not survive "
+        "the cross-device fallback (school-core-7f27 AC-2 / sbxx AC-1)"
+    )
+    quarantined = sorted(tmp_path.glob(f"{registry.name}.corrupt-*"))
+    assert quarantined, (
+        "the registry bytes were preserved nowhere: the fallback copied the "
+        "registry but left no quarantine file"
+    )
+    assert quarantined[-1].read_bytes() == original, (
+        "the quarantine does not carry the registry's original bytes"
+    )
+    assert not registry.exists(), (
+        "the corrupt registry is still in place after the fallback unlinked it"
+    )

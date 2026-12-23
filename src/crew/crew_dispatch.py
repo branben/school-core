@@ -589,7 +589,10 @@ def _quarantine_corrupt_registry(target: Path, reason: str) -> Path:
     )
     try:
         os.replace(target, quarantine)
-    except OSError:  # pragma: no cover - cross-device rename
+    except OSError:  # cross-device rename
+        # Covered by test_quarantine_cross_device_fallback_keeps_marker_and_bytes
+        # (school-core-sbxx). The pragma that used to sit here claimed the
+        # branch was untestable; it was not, it was untested.
         quarantine.write_bytes(target.read_bytes())
         target.unlink(missing_ok=True)
     return quarantine
