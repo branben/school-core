@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.core import director
-from src.core.director import _run_two_judge_review, Severity, BLOCKING_CLASSES
+from src.core.director import _run_two_judge_review, BLOCKING_CLASSES
 
 
 def _make_judge_result(verdict: str, score: float, findings=None):
@@ -76,6 +76,19 @@ def _no_live_model(monkeypatch):
 
 class TestBlockingClassesVeto:
     """Test that BLOCKING_CLASSES veto works correctly."""
+
+    @pytest.fixture(autouse=True)
+    def _hermetic_no_verify_gate(self, monkeypatch):
+        """Keep these execution-layer tests off the repo verify gate.
+
+        Each test here asserts on ONE execution finding class. A
+        verification_skipped finding also blocks acceptance, so letting the
+        real gate path run (it resolves no checkout in the hermetic env and
+        soft-skips) would make every ``accepted`` assertion measure the gate
+        instead of the execution class under test. REVIEW_RUN_VERIFY_GATE=0
+        is the sanctioned kill-switch (see test_build_verify_disabled_by_env).
+        """
+        monkeypatch.setenv("REVIEW_RUN_VERIFY_GATE", "0")
 
     @patch("src.core.director.CodeExtractor")
     @patch("src.core.director.AdversarialReviewer")
@@ -343,6 +356,8 @@ class TestBlockingClassesSet:
             "timeout",
             "verify_failed",
             "verify_gate_error",
+            "verification_skipped",  # issue #139 C4: unrunnable gate cannot accept
+            "entire_finding",        # blocking entire-sensor finding (class the sync path assigns)
         }
         assert BLOCKING_CLASSES == expected
 
@@ -354,7 +369,6 @@ class TestBlockingClassesSet:
             "language_not_supported",
             "sandbox_error",
             "verification_passed",
-            "verification_skipped",
         }
         for cls in non_blocking:
             assert cls not in BLOCKING_CLASSES, f"{cls} should not be blocking"

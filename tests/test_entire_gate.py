@@ -75,3 +75,20 @@ def test_error_entire_does_not_veto(_clean_env, _mock_bookbag):
         "cto_findings": [], "coo_findings": [],
         "entire_findings": [], "entire_status": "error"})
     assert _persist_acceptance("bead-5", "PASS", "PASS") is True
+
+
+def test_error_entire_WITH_findings_still_vetoes(_clean_env, _mock_bookbag):
+    """An ERRORED sensor that DID produce a CRITICAL finding must still veto.
+
+    `entire_review.py:549-551` preserves findings on the error path on purpose
+    ("a review that did not reach a verdict must never look like a clean diff"),
+    and the merge used to discard exactly those. The empty-findings error case
+    above stays advisory; this one is evidence, so it blocks.
+    """
+    _mock_bookbag({
+        "cto_verdict": "PASS", "coo_verdict": "PASS",
+        "cto_score": 80, "coo_score": 80,
+        "cto_findings": [], "coo_findings": [],
+        "entire_findings": [{"severity": "CRITICAL", "msg": "x"}],
+        "entire_status": "error"})
+    assert _persist_acceptance("bead-5b", "PASS", "PASS") is False
