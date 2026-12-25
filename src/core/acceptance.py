@@ -100,6 +100,22 @@ _DOCS_ONLY_NAME_PREFIXES = ("LICENSE", "CHANGELOG")
 _DOCS_ONLY_DIRS = ("docs/",)
 
 
+def _is_docs_path(raw) -> bool:
+    """True when ONE changed-file path is docs-only."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    path = raw.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith(_DOCS_ONLY_DIRS)
+        or name in _DOCS_ONLY_NAMES
+        or name.startswith(_DOCS_ONLY_NAME_PREFIXES)
+        or name.endswith(_DOCS_ONLY_SUFFIXES)
+    )
+
+
 def is_docs_only(changed_files) -> bool:
     """True only when the change is a NON-EMPTY set of docs-only paths.
 
@@ -110,21 +126,7 @@ def is_docs_only(changed_files) -> bool:
     """
     if not changed_files or isinstance(changed_files, str):
         return False
-    for raw in changed_files:
-        if not isinstance(raw, str) or not raw:
-            return False
-        path = raw.replace("\\", "/")
-        while path.startswith("./"):
-            path = path[2:]
-        name = path.rsplit("/", 1)[-1]
-        if path.startswith(_DOCS_ONLY_DIRS):
-            continue
-        if name in _DOCS_ONLY_NAMES or name.startswith(_DOCS_ONLY_NAME_PREFIXES):
-            continue
-        if name.endswith(_DOCS_ONLY_SUFFIXES):
-            continue
-        return False
-    return True
+    return all(_is_docs_path(path) for path in changed_files)
 
 
 def _class_of(finding):
