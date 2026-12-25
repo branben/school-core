@@ -1,0 +1,151 @@
+"""The single acceptance predicate.
+
+Acceptance was derived in THREE places that disagreed by construction:
+
+- ``src/core/director.py`` keyed on the finding CLASS (``issue_class in
+  BLOCKING_CLASSES``);
+- ``issue_bridge.py`` and ``conductor.py`` keyed on SEVERITY — and the two
+  severity sites differed from each other by one tier (CRITICAL only vs
+  CRITICAL-or-HIGH).
+
+The disagreement was not academic: the default posture emits
+``verification_skipped`` at ``Severity.LOW`` when the verify gate could not
+run, so the severity-keyed sites accepted work whose own record said the gate
+never ran.
+
+This module is the ONE definition. The three sites must CALL it, and
+``tests/test_acceptance_single_source.py`` fails if a second copy of the rule
+appears — because the existence of a second copy is the defect.
+
+``src/core/acceptance.py`` must never import ``src/core/director.py`` (director
+imports this module); keeping it dependency-free is what makes the re-export
+safe.
+"""
+from __future__ import annotations
+
+# Issue classes that indicate non-functional code. A blocking finding vetoes
+# acceptance at whatever severity the path emits — a veto that depends on a
+# severity the path never produces is unreachable code.
+#
+# ``verification_skipped`` is included (issue #139 C4 posture): an unrunnable
+# verify gate must not accept work. The *reusable* gate keeps its visible
+# soft-skip (``verify_gate.py`` still returns ``skipped`` without raising); this
+# set is the review-acceptance posture, so "gate could not run" fail-closes
+# here regardless of ``VERIFY_GATE_STRICT``.
+#
+# ``entire_finding`` is the class the sync review path already assigns to a
+# blocking ``entire`` sensor finding (``issue_bridge.py:2839``); naming it here
+# keeps that shape vetoing through the same set.
+BLOCKING_CLASSES = frozenset({
+    "runtime_failure",
+    "not_executable",
+    "timeout",
+    "verify_failed",
+    "verify_gate_error",
+    "verification_skipped",
+    "entire_finding",
+})
+
+# The ``entire`` sensor emits SEVERITY-shaped findings with no ``issue_class``
+# (``src/entire_review.py``: ``EntireFinding{file,line,severity,message,raw}``).
+# Its contract is "a finding the reviewer chose to emit is blocking until a
+# human says otherwise" — i.e. CRITICAL/HIGH veto, MEDIUM/LOW stay advisory.
+# Those severities are mapped onto the ``entire_finding`` class so the
+# predicate itself stays keyed on ``issue_class``.
+BLOCKING_SEVERITIES = frozenset({"CRITICAL", "HIGH"})
+
+
+def _class_of(finding):
+    """The ``issue_class`` of a finding, or None when it carries none.
+
+    ``director`` passes ``Finding`` objects (attribute access); ``issue_bridge``
+    and ``conductor`` pass plain dicts. One predicate must read both.
+    """
+    if isinstance(finding, dict):
+        return finding.get("issue_class")
+    return getattr(finding, "issue_class", None)
+
+
+def _severity_of(finding):
+    """The upper-cased severity of a finding (handles ``Severity`` enums)."""
+    if isinstance(finding, dict):
+        sev = finding.get("severity")
+    else:
+        sev = getattr(finding, "severity", None)
+    sev = getattr(sev, "value", sev)  # Severity.CRITICAL -> "CRITICAL"
+    return str(sev or "").upper()
+
+
+def _effective_class(finding):
+    """The class a finding vetoes by.
+
+    Class-shaped findings veto by their ``issue_class``. The class-less
+    ``entire`` sensor findings are normalised onto the ``entire_finding`` class
+    the sync path already uses, so "blocking" is expressed one way.
+    """
+    cls = _class_of(finding)
+    if cls is not None:
+        return cls
+    if _severity_of(finding) in BLOCKING_SEVERITIES:
+        return "entire_finding"
+    return None
+
+
+def any_blocking_class(findings) -> bool:
+    """True when any finding carries a blocking class (severity-independent)."""
+    return any(_effective_class(f) in BLOCKING_CLASSES for f in findings)
+
+
+def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score) -> bool:
+    """The ONE acceptance rule.
+
+    Accepted requires BOTH judges ``PASS`` at score >= 50, with NO finding in
+    :data:`BLOCKING_CLASSES`. Scores are coerced so a missing/None score fails
+    closed rather than raising.
+    """
+    if cto_v != "PASS" or coo_v != "PASS":
+        return False
+    try:
+        if float(cto_score) < 50 or float(coo_score) < 50:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return not any_blocking_class(findings)
+
+
+# ── The entire pre-merge sensor's contribution to acceptance ────────────────
+# The sensor is run OUTSIDE the predicate and its result is persisted to the
+# bookbag as (entire_findings, entire_status). Both read sites used to inline
+# the same guard, which dropped the sensor's findings entirely whenever the
+# status was skipped/error/None — so a sensor that NEVER RAN left exactly the
+# same trace as one that ran clean. This is the ONE place that guard lives.
+def merge_entire_findings(findings, entire_findings, entire_status):
+    """Merge the ``entire`` sensor's findings into the acceptance findings list.
+
+    A sensor that RAN contributes its findings. A sensor that did NOT run
+    (``skipped``/``error``/never wired) contributes a visible, NON-blocking
+    ``gate_disabled`` finding, so "the sensor never ran" stops being
+    indistinguishable from "the sensor passed".
+    """
+    merged = list(findings)
+    # A sensor that PRODUCED findings contributes them whatever the status.
+    # `error` deliberately preserves findings (src/entire_review.py:540,
+    # 549-551: "a review that did not reach a verdict must never look like a
+    # clean diff"), and this merge used to discard exactly those. Dropping
+    # them was the REACHABLE fail-open; `skipped` is the dead half (that path
+    # always returns findings=[], :445-453).
+    if entire_findings:
+        merged.extend(entire_findings)
+    if entire_status in ("skipped", "error", None):
+        merged.append({
+            "section": "pre-merge-sensor",
+            "issue_class": "gate_disabled",
+            "severity": "LOW",
+            "citation": f"entire_status={entire_status!r}",
+            "description": (
+                "Entire pre-merge sensor did not run — this run carries no "
+                "sensor evidence."
+            ),
+            "suggestion": "Install/repair the entire CLI so the sensor runs.",
+        })
+    return merged

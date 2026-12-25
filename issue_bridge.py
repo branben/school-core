@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 from src.tools.github_fetcher import fetch_issues, load_config, _gh_command
 from src.crew.executor import call_model, get_role_for_domain
 from src.core.capabilities import CapabilityBundle, resolve_capability
+from src.core.acceptance import derive_acceptance, merge_entire_findings
 from src.core.resilience import sanitize_input_text
 from src.core.scoring import ScoreStore
 from src.tools.school_mail import notify_issue_alert
@@ -1328,8 +1329,8 @@ def _merge_async_teacher_verdicts(
     - Polls ``read_bookbag`` until both verdicts are present or ``timeout``
       elapses (mirrors conductor waiting inside the student's Orca terminal).
     - Recomputes the exercise-level acceptance from the two verdicts through
-      the same contract as ``director._run_two_judge_review``
-      (PASS + PASS @ >= 50 with no CRITICAL finding).
+      the ONE shared predicate, ``src/core/acceptance.derive_acceptance``
+      (PASS + PASS @ >= 50 with no blocking-class finding).
     - Writes the merged ``review`` back into ``task_result`` and returns the
       number of verdicts observed (0, 1, or 2).
 
@@ -1363,21 +1364,22 @@ def _merge_async_teacher_verdicts(
     coo_v = bag.get("coo_verdict", "")
     if merged:
         findings = (bag.get("cto_findings", []) or []) + (bag.get("coo_findings", []) or [])
-        entire_findings = bag.get("entire_findings") or []
-        if entire_findings and bag.get("entire_status") not in ("skipped", "error", None):
-            findings = findings + entire_findings
-        has_critical = any(
-            str(f.get("severity", "")).upper() == "CRITICAL" for f in findings
+        findings = merge_entire_findings(
+            findings,
+            bag.get("entire_findings") or [],
+            bag.get("entire_status"),
         )
         try:
             cto_score = float(bag.get("cto_score", 0) or 0)
             coo_score = float(bag.get("coo_score", 0) or 0)
         except (TypeError, ValueError):
             cto_score = coo_score = 0.0
-        accepted = bool(
-            cto_v == "PASS" and coo_v == "PASS"
-            and cto_score >= 50 and coo_score >= 50
-            and not has_critical
+        accepted = derive_acceptance(
+            findings=findings,
+            cto_v=cto_v,
+            coo_v=coo_v,
+            cto_score=cto_score,
+            coo_score=coo_score,
         )
         # Persist the derived `accepted` flag so later consumers (readers of
         # the bookbag, the conductor's _validate_verdict) see the same verdict.
