@@ -255,3 +255,35 @@ def test_entire_sensor_error_preserves_its_findings():
     assert [f["issue_class"] for f in merge_entire_findings([], [], "skipped")] == [
         "gate_disabled"
     ]
+
+
+@pytest.mark.parametrize("site", ALL_SITES)
+def test_critical_finding_blocks_at_every_site(site, monkeypatch):
+    """A CRITICAL finding must veto at EVERY site, even when its class is one
+    this predicate has never seen.
+
+    Measured on the real corpus (561 bookbags): the class axis ALONE accepted
+    `searcher-code-search-ee00073e` -- cto_findings carried a CRITICAL
+    `logic_error` with both judges PASS (75/100) -- where the old severity rule
+    rejected it. An unrecognised class must not become a way to be accepted.
+    """
+    finding = _dict_finding("logic_error", "CRITICAL")
+    assert not _accepts(site, [finding], monkeypatch)
+
+
+def test_documented_advisory_classes_stay_advisory():
+    """`runtime_missing_context` is advisory BY DESIGN (src/core/director.py:261-264:
+    such a failure usually means the snippet needs context the standalone sandbox
+    lacks -- "not that the answer is wrong" -- and is scored "not run" 50, not 0).
+    It must not be vetoed by the severity axis, and neither must the
+    `gate_disabled` record. But an UNSEEN class at CRITICAL/HIGH still blocks.
+    """
+    from src.core.acceptance import any_blocking_class
+
+    assert not any_blocking_class(
+        [{"issue_class": "runtime_missing_context", "severity": "HIGH"}]
+    )
+    assert not any_blocking_class(
+        [{"issue_class": "gate_disabled", "severity": "LOW"}]
+    )
+    assert any_blocking_class([{"issue_class": "brand_new_class", "severity": "HIGH"}])

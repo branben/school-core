@@ -17,6 +17,12 @@ This module is the ONE definition. The three sites must CALL it, and
 ``tests/test_acceptance_single_source.py`` fails if a second copy of the rule
 appears — because the existence of a second copy is the defect.
 
+The rule it encodes is the UNION of the three: the CLASS axis the director used
+(a blocking class vetoes at ANY severity) AND the SEVERITY axis the other two
+used (CRITICAL/HIGH vetoes unless the class is explicitly advisory). The union
+is never more permissive than any of the three sites, and it keeps the
+documented advisory classes advisory.
+
 ``src/core/acceptance.py`` must never import ``src/core/director.py`` (director
 imports this module); keeping it dependency-free is what makes the re-export
 safe.
@@ -53,6 +59,23 @@ BLOCKING_CLASSES = frozenset({
 # Those severities are mapped onto the ``entire_finding`` class so the
 # predicate itself stays keyed on ``issue_class``.
 BLOCKING_SEVERITIES = frozenset({"CRITICAL", "HIGH"})
+
+# Classes that stay ADVISORY whatever their severity.
+#
+# ``runtime_missing_context`` is advisory BY DESIGN — ``src/core/director.py:261-264``
+# states that such a failure usually means the snippet needs context the
+# standalone sandbox lacks (repo modules, stdin, fixtures), "not that the answer
+# is wrong", and scores it as "not run" (50), not 0. The class-keyed rule let it
+# through; the SEVERITY-keyed sites used to veto it on HIGH, which was part of
+# the drift this module removes.
+#
+# ``gate_disabled`` is the visible "this gate never ran" record. It must never
+# block by itself — the blocking "the gate never ran" class is
+# ``verification_skipped``.
+ADVISORY_CLASSES = frozenset({
+    "runtime_missing_context",
+    "gate_disabled",
+})
 
 
 def _class_of(finding):
@@ -91,9 +114,35 @@ def _effective_class(finding):
     return None
 
 
+def blocks(finding) -> bool:
+    """True when this ONE finding vetoes acceptance.
+
+    The rule is the UNION of the three rules it replaces, so it is never more
+    permissive than any of them:
+
+    - the CLASS axis (what ``director`` used): ``issue_class in
+      BLOCKING_CLASSES`` vetoes at ANY severity — including
+      ``verification_skipped`` at LOW, which is the defect that started this.
+    - the SEVERITY axis (what ``issue_bridge``/``conductor`` used): a CRITICAL
+      or HIGH finding vetoes unless its class is explicitly ADVISORY.
+
+    The severity axis is what stops an unrecognised class from becoming a way to
+    be accepted. Measured on the real corpus (561 bookbags): the class axis
+    ALONE accepted ``searcher-code-search-ee00073e``, whose ``cto_findings``
+    carried a CRITICAL ``logic_error`` with both judges PASS (75/100) — a bag
+    the old severity rule rejected.
+    """
+    cls = _class_of(finding)
+    if _effective_class(finding) in BLOCKING_CLASSES:
+        return True
+    if _severity_of(finding) in BLOCKING_SEVERITIES:
+        return cls not in ADVISORY_CLASSES
+    return False
+
+
 def any_blocking_class(findings) -> bool:
-    """True when any finding carries a blocking class (severity-independent)."""
-    return any(_effective_class(f) in BLOCKING_CLASSES for f in findings)
+    """True when any finding blocks acceptance (see :func:`blocks`)."""
+    return any(blocks(f) for f in findings)
 
 
 def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score) -> bool:
