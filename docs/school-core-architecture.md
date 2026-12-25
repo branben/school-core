@@ -40,7 +40,7 @@ Bookbag written to ~/.hermes/bookbag/<bead>.json  (L3 contract)
 CTO + COO (L2, two Hermes personas) review ── write cto_verdict / coo_verdict
    │
    ▼
-Principal ── _persist_acceptance: accepted = both PASS AND score≥50, no critical
+Principal ── src/core/acceptance.py: accepted = both PASS AND score≥50, no blocking finding
    │
    ▼
 AgentMail (L2) notify_verdict → human replies /approve /reject /fix → Principal acts
@@ -79,8 +79,10 @@ below so the refactor knows exactly what to cut.
   `coo_verdict`, `accepted`, `findings`, `score`. Task lifecycle (`status`,
   `claim`, `files_changed`, `verification`) belongs to `bd` (beads). The bead id
   IS the bookbag id.
-- Acceptance rule (`conductor.py:_persist_acceptance`): both PASS AND score≥50
-  AND no critical → `accepted` bool.
+- Acceptance rule (`src/core/acceptance.py::derive_acceptance`): both PASS AND
+  score≥50 AND no blocking finding AND no unparseable judge → `accepted` bool.
+  A docs-only change whose verify gate skipped with `(discovery)` is exempt from
+  the skip veto; every other skip still refuses.
 - **This is the part that must become a Hermes skill**, parameterized by
   `repo_path`, so it is no longer coupled to the school-core checkout.
 

@@ -42,9 +42,9 @@ record says it did.
 - The marker must be machine-readable AND consumed — a flag the *acceptance*
   calculation reads. An unread flag is decoration.
 - Real case (school-core): a lens that raised returned `PASS, findings=[],
-  parse_failed=False`, and `director.py:792` computes `accepted = ... and not
-  parse_failed`, so an unmarked crash fed an **approving vote** for work nobody
-  reviewed. Fixed 2026-10-25; pinned by
+  parse_failed=False`, and `src/core/acceptance.py::derive_acceptance` computes
+  `accepted = ... and not parse_failed`, so an unmarked crash fed an **approving
+  vote** for work nobody reviewed. Fixed 2026-10-25; pinned by
   `tests/test_lens_parse_fail_open.py::TestLensCrashIsNotAnApproval`.
 
 **C. Suppression that disables the gate.** The check was correct and was silenced.
@@ -97,12 +97,15 @@ rule — an earlier revision of this file omitted it.
       it violates.** No test, no commit. A test written *after* the fix and passing
       on arrival proves nothing about the original defect.
       **This is about a claimed DEFECT, not about every changed file.** A docs-only
-      or config-only PR needs no test: `scripts/review_gate.py:48-54` (`NO_TEST_NEEDED`)
+      or config-only PR needs no test: `scripts/review_gate.py:56-62` (`NO_TEST_NEEDED`)
       exempts `*.md`, `docs/*`, `*.txt`, `*.rst`, `*.yml`, `*.yaml`, `.gitignore`,
       `.gitattributes`, `LICENSE*`, `CHANGELOG*`, `CODEOWNERS`, `*.cfg`, `*.ini`,
       `*.toml`, `*.lock`, `tests/*`, `test/*`, `*_test.py`, `test_*.py`. Asking for
       a test on an exempt change contradicts the gate. (Corrected 2026-10-25: the
       earlier list omitted `.gitattributes`, `LICENSE*`, `CHANGELOG*`, `CODEOWNERS`.)
+      Acceptance has its own narrow carve-out: a docs-only change whose verify
+      gate skipped with `(discovery)` — the repo declares no verify commands —
+      is NOT-APPLICABLE, so it does not veto (`src/core/acceptance.py`).
 
 ## 3. Tests
 
@@ -134,10 +137,10 @@ The mechanical parts are already enforced by a **required** status check
 `scripts/review_gate.py`). Do not re-check these by hand — the gate does them and
 a red gate blocks merge:
 
-- secrets on added lines (`review_gate.py:147-154`, `SECRET_PATTERNS`)
-- VCS / editor / build junk in the changed-file list (`:158-163`, `JUNK_PATTERNS`)
-- trailing whitespace on added code lines (`:165-174`, scoped to `CODE_SUFFIXES`)
-- changed source with no changed test (`:177+`, with the `NO_TEST_NEEDED` carve-out)
+- secrets on added lines (`scripts/review_gate.py:244-252`, `SECRET_PATTERNS`)
+- VCS / editor / build junk in the changed-file list (`:254-259`, `JUNK_PATTERNS`)
+- trailing whitespace on added code lines (`:261-269`, scoped to `CODE_SUFFIXES`)
+- changed source with no changed test (`:271-315`, with the `NO_TEST_NEEDED` carve-out)
 
 What the gate does **not** cover, and what a reviewer must still judge:
 
@@ -222,19 +225,19 @@ Two revisions of this file were wrong and were corrected against the source:
 
 An earlier revision also claimed a lens crash "actively votes to accept" while its
 test input had no artifact; the `no_artifact` veto
-(`adversarial_reviewer.py:466-479`) masked the crash and made the test pass on a
+(`src/review/adversarial_reviewer.py:475-483`) masked the crash and made the test pass on a
 FAIL verdict. The claim is true — but only with an artifact present, which is what
 the pinned test now uses.
 
 A fourth revision corrected two claims a challenger made against the artifact
 itself, both verified against the source:
-- §2 said "no test, no commit" without the gate's carve-out. `review_gate.py:48-54`
+- §2 said "no test, no commit" without the gate's carve-out. `review_gate.py:56-62`
   (`NO_TEST_NEEDED`) exempts docs and config changes, so a literal reading would
   demand a test the gate explicitly does not require. The line is now scoped to a
   claimed **defect**, with the carve-out named.
 - §5 asked the reviewer to check for secrets and junk artifacts by hand. Those are
   mechanical and already enforced by the **required** `review-gate` status check
-  (`ci.yml:239-240`; `review_gate.py:147-174`). Re-checking them by hand is noise;
+  (`ci.yml:189-221`; `scripts/review_gate.py:244-315`). Re-checking them by hand is noise;
   §5 now lists them as gate-owned and points at what the gate does NOT cover.
 
 A fifth revision corrected two more claims, both surfaced by the luna-whymage review
@@ -243,7 +246,7 @@ of PR #158 and verified against the source:
   "checklist-driven review" — a conceptual reference, not a citation. Only
   `SKILL.md:48` names the path.
 - §2's `NO_TEST_NEEDED` enumeration was incomplete: it omitted `.gitattributes`,
-  `LICENSE*`, `CHANGELOG*`, and `CODEOWNERS`, all present in `review_gate.py:48-53`.
+  `LICENSE*`, `CHANGELOG*`, and `CODEOWNERS`, all present in `review_gate.py:57-61`.
 
 Sections 6-8 (approval bar, what did not change, output contract) were added from
 a read-based comparison against external review standards — Google's Eng Practices

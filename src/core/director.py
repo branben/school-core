@@ -22,7 +22,12 @@ from typing import Optional
 
 from src.core.scoring import ScoreStore, GATES
 from src.core.routing import route_task
-from src.core.acceptance import BLOCKING_CLASSES, any_blocking_class, derive_acceptance
+from src.core.acceptance import (
+    BLOCKING_CLASSES,
+    any_blocking_class,
+    derive_acceptance,
+    without_not_applicable_skip,
+)
 from src.crew.sleep_state import execute_sleep, execute_wake
 from src.crew.executor import call_model, COMBO_MAP, get_role_for_domain
 from src.sensors.trajectory import capture_trajectory, trajectories_for_training, list_trajectories as _list_trajectories
@@ -799,7 +804,33 @@ def _run_two_judge_review(
     # with no findings, so a broken judge would otherwise vote to accept work
     # nobody reviewed (live run 32319064467 logged lens_parse_failed twice while
     # COO scored 100).
-    has_blocking_finding = any_blocking_class(all_findings)
+    # The verify gate's OWN skip marker, when it skipped. `vg` is unbound on the
+    # deliberately-disabled branch (REVIEW_RUN_VERIFY_GATE=0): that run has no
+    # gate result at all, so there is no skip reason and nothing to exempt.
+    verification_skipped_cmd = None
+    try:
+        _raw_failures = vg.get("failures")
+        if vg.get("skipped") and isinstance(_raw_failures, list):
+            for _failure in _raw_failures:
+                verification_skipped_cmd = _failure.get("cmd") or None
+                break
+    except NameError:
+        pass
+    # The authoritative changed-file set, when the caller carries one (the crew
+    # path puts it in ``artifact_identity``). Absent => None => the docs-only
+    # carve-out does not apply, which is the fail-closed default.
+    changed_files = None
+    if isinstance(task, dict):
+        _identity = task.get("artifact_identity")
+        if isinstance(_identity, dict):
+            changed_files = _identity.get("changed_files")
+    has_blocking_finding = any_blocking_class(
+        without_not_applicable_skip(
+            all_findings,
+            verification_skipped_cmd=verification_skipped_cmd,
+            changed_files=changed_files,
+        )
+    )
     parse_failed = bool(
         getattr(cto_result, "parse_failed", False)
         or getattr(coo_result, "parse_failed", False)
@@ -811,6 +842,8 @@ def _run_two_judge_review(
         cto_score=cto_result.score,
         coo_score=coo_result.score,
         parse_failed=parse_failed,
+        verification_skipped_cmd=verification_skipped_cmd,
+        changed_files=changed_files,
     )
     # Execution score: 100 if passed, 50 if not run, 0 if failed.
     # Feeds execution findings into the score, not just into a veto.
