@@ -117,6 +117,10 @@ def test_build_verify_skipped_vetoes_review(monkeypatch, tmp_path):
         "failures": [{"cmd": "(nix)", "exit": None, "stderr": "Nix not found — verify gate SKIPPED."}],
         "ran": 0,
     }
+    # These assertions pin the DEFAULT (non-strict) severity. If the test
+    # process inherits VERIFY_GATE_STRICT=1 the director emits CRITICAL, so
+    # the test would fail on correct strict-mode behaviour.
+    monkeypatch.delenv("VERIFY_GATE_STRICT", raising=False)
     result = _review_with_build_gate(monkeypatch, tmp_path, vg)
 
     assert result["accepted"] is False
@@ -148,6 +152,8 @@ def test_build_verify_no_repo_path_is_loudly_skipped_and_refused(monkeypatch, tm
         raise AssertionError("run_verify_gate must not be called without a repo path")
 
     monkeypatch.setattr("src.core.director.run_verify_gate", _boom)
+    # Same as the test above: pin the DEFAULT severity, not the strict-mode one.
+    monkeypatch.delenv("VERIFY_GATE_STRICT", raising=False)
     result = _review_with_build_gate(monkeypatch, None, None)
 
     assert result["accepted"] is False
