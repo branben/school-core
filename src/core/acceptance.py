@@ -29,6 +29,8 @@ safe.
 """
 from __future__ import annotations
 
+import math
+
 # Issue classes that indicate non-functional code. A blocking finding vetoes
 # acceptance at whatever severity the path emits — a veto that depends on a
 # severity the path never produces is unreachable code.
@@ -83,10 +85,21 @@ def _class_of(finding):
 
     ``director`` passes ``Finding`` objects (attribute access); ``issue_bridge``
     and ``conductor`` pass plain dicts. One predicate must read both.
+
+    A NON-STRING class is treated as NO class, not as an error. The predicate
+    does a set-membership test, so an unhashable class raises TypeError out of
+    the acceptance path — the bridge stops its cycle and conductor reports the
+    completed review as a timeout. Measured before this guard:
+    ``blocks({"issue_class": [], "severity": "LOW"})`` raised
+    ``TypeError: unhashable type: 'list'``. A model returning a list where a
+    class belongs is malformed INPUT, so the finding falls through to the
+    severity axis — which still vetoes it when the severity is blocking.
     """
     if isinstance(finding, dict):
-        return finding.get("issue_class")
-    return getattr(finding, "issue_class", None)
+        raw = finding.get("issue_class")
+    else:
+        raw = getattr(finding, "issue_class", None)
+    return raw if isinstance(raw, str) and raw else None
 
 
 def _severity_of(finding):
@@ -145,20 +158,38 @@ def any_blocking_class(findings) -> bool:
     return any(blocks(f) for f in findings)
 
 
-def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score) -> bool:
+def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score,
+                      parse_failed=False) -> bool:
     """The ONE acceptance rule.
 
-    Accepted requires BOTH judges ``PASS`` at score >= 50, with NO finding in
-    :data:`BLOCKING_CLASSES`. Scores are coerced so a missing/None score fails
-    closed rather than raising.
+    Accepted requires BOTH judges ``PASS`` at a FINITE score >= 50, with NO
+    finding that :func:`blocks`, and no judge whose output could not be parsed.
+    Scores are coerced so a missing/None score fails closed rather than raising.
+
+    NON-FINITE scores fail closed too, and that is not pedantry: ``float("nan")
+    < 50`` is False, so a bare ``< 50`` guard lets NaN THROUGH. Measured: with
+    that guard ``derive_acceptance(PASS/PASS, cto_score=NaN, coo_score=90)``
+    returned True, while the expression this predicate replaced (``>= 50``, also
+    False for NaN) rejected it — the unification had silently turned a rejection
+    into an acceptance. The string ``"nan"`` behaves the same way.
+
+    ``parse_failed`` is an acceptance INPUT, not a director-local override.
+    ``bookbag.py:145-149`` already names it among the fields ``accepted`` is
+    derived from, and ``adversarial_reviewer``'s parse-failure branches return
+    ``verdict=PASS`` with NO findings — so without this a judge whose raw output
+    could not be parsed is indistinguishable from a real approval on every axis.
     """
     if cto_v != "PASS" or coo_v != "PASS":
         return False
-    try:
-        if float(cto_score) < 50 or float(coo_score) < 50:
-            return False
-    except (TypeError, ValueError):
+    if parse_failed:
         return False
+    for score in (cto_score, coo_score):
+        try:
+            value = float(score)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value < 50:
+            return False
     return not any_blocking_class(findings)
 
 
@@ -174,7 +205,8 @@ def merge_entire_findings(findings, entire_findings, entire_status):
     A sensor that RAN contributes its findings. A sensor that did NOT run
     (``skipped``/``error``/never wired) contributes a visible, NON-blocking
     ``gate_disabled`` finding, so "the sensor never ran" stops being
-    indistinguishable from "the sensor passed".
+    indistinguishable from "the sensor passed". A sensor that ran and REJECTED
+    the review (``fail``) vetoes, findings or not.
     """
     merged = list(findings)
     # A sensor that PRODUCED findings contributes them whatever the status.
@@ -185,6 +217,28 @@ def merge_entire_findings(findings, entire_findings, entire_status):
     # always returns findings=[], :445-453).
     if entire_findings:
         merged.extend(entire_findings)
+    elif entire_status == "fail":
+        # A sensor that RAN and returned `fail` but emitted no structured
+        # finding still rejected this review. With an empty findings list there
+        # was nothing to merge, so this status used to contribute NOTHING and a
+        # sensor that explicitly rejected the review could be ACCEPTED —
+        # measured: derive_acceptance over merge_entire_findings([], [], "fail")
+        # returned True. `elif`, so a `fail` that DID carry findings is not
+        # double-counted.
+        merged.append({
+            "section": "pre-merge-sensor",
+            "issue_class": "entire_finding",
+            "severity": "CRITICAL",
+            "citation": "entire_status='fail'",
+            "description": (
+                "Entire pre-merge sensor rejected this review but emitted no "
+                "structured finding."
+            ),
+            "suggestion": (
+                "Read the sensor's own output for why it failed — it is a gate, "
+                "not a sticky note."
+            ),
+        })
     if entire_status in ("skipped", "error", None):
         merged.append({
             "section": "pre-merge-sensor",

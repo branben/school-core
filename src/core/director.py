@@ -652,7 +652,12 @@ def _run_two_judge_review(
             pipeline_metrics.record_verification(invocations=1)
         if repo_path is None:
             # A missing checkout is an unrunnable gate, not an implicit pass.
-            # Keep the default path advisory, but make strict mode a veto.
+            # This VETOES in BOTH modes: `verification_skipped` is a blocking
+            # class (src/core/acceptance.py), so acceptance refuses a gate that
+            # never ran regardless of VERIFY_GATE_STRICT. Strict mode no longer
+            # changes WHETHER it vetoes, only the SEVERITY recorded (CRITICAL
+            # instead of LOW). The severity used to be the whole difference,
+            # which is why the default path silently accepted a skipped gate.
             vg = {
                 "passed": False,
                 "skipped": True,
@@ -786,12 +791,14 @@ def _run_two_judge_review(
     coo_verdict = coo_result.verdict.value
     all_findings = execution_findings + build_findings + cto_result.findings + coo_result.findings
     # Acceptance is the ONE shared predicate (src/core/acceptance.py): both
-    # judges PASS at score >= 50 with no blocking-class finding. `parse_failed`
-    # stays a director-local override — a judge whose raw output could not be
-    # parsed is INCONCLUSIVE, not approving (adversarial_reviewer's
-    # parse-failure branches return verdict=PASS with no findings, so a broken
-    # judge would otherwise vote to accept work nobody reviewed; live run
-    # 32319064467 logged lens_parse_failed twice while COO scored 100).
+    # judges PASS at a FINITE score >= 50, no blocking finding, and no judge
+    # whose output could not be parsed. `parse_failed` is passed INTO the
+    # predicate rather than ANDed on out here: as a director-local override it
+    # left the async paths (conductor, issue_bridge) accepting a judge that
+    # crashed. adversarial_reviewer's parse-failure branches return verdict=PASS
+    # with no findings, so a broken judge would otherwise vote to accept work
+    # nobody reviewed (live run 32319064467 logged lens_parse_failed twice while
+    # COO scored 100).
     has_blocking_finding = any_blocking_class(all_findings)
     parse_failed = bool(
         getattr(cto_result, "parse_failed", False)
@@ -803,7 +810,8 @@ def _run_two_judge_review(
         coo_v=coo_verdict,
         cto_score=cto_result.score,
         coo_score=coo_result.score,
-    ) and not parse_failed
+        parse_failed=parse_failed,
+    )
     # Execution score: 100 if passed, 50 if not run, 0 if failed.
     # Feeds execution findings into the score, not just into a veto.
     execution_score = 50.0  # default: not run

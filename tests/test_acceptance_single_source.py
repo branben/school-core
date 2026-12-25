@@ -287,3 +287,141 @@ def test_documented_advisory_classes_stay_advisory():
         [{"issue_class": "gate_disabled", "severity": "LOW"}]
     )
     assert any_blocking_class([{"issue_class": "brand_new_class", "severity": "HIGH"}])
+
+
+# ── Sourcery feedback on PR #209, MEASURED. Every test below failed first. ────
+
+def test_non_finite_scores_fail_closed(monkeypatch):
+    """A NaN score must REJECT, not fall through.
+
+    ``float("nan") < 50`` is False, so a ``< 50`` guard returns False and the
+    caller reads "score is fine". The expression this replaced was ``>= 50``,
+    which is ALSO False for NaN — so unifying the predicate silently turned a
+    rejection into an acceptance. Measured before the fix:
+    derive_acceptance(PASS/PASS, cto_score=NaN, coo_score=90) returned True.
+    """
+    from src.core.acceptance import derive_acceptance
+
+    for bad in (float("nan"), "nan", float("inf")):
+        assert not derive_acceptance(
+            findings=[], cto_v="PASS", coo_v="PASS", cto_score=bad, coo_score=90
+        ), f"cto_score={bad!r} must fail closed"
+        assert not derive_acceptance(
+            findings=[], cto_v="PASS", coo_v="PASS", cto_score=90, coo_score=bad
+        ), f"coo_score={bad!r} must fail closed"
+    # control: the finite case still accepts
+    assert derive_acceptance(
+        findings=[], cto_v="PASS", coo_v="PASS", cto_score=90, coo_score=90
+    )
+    # and the same rule through a REAL site, not just the function
+    assert not _accepts("conductor", [], monkeypatch, cto_score=float("nan"))
+    assert not _accepts("conductor", [], monkeypatch, coo_score=float("inf"))
+
+
+def test_malformed_issue_class_does_not_raise():
+    """A model can return a non-string class; the predicate must not CRASH.
+
+    ``_effective_class`` does a set membership test, so an unhashable class
+    (``[]``, ``{}``) raised TypeError straight out of the acceptance path — the
+    bridge stopped its cycle and conductor reported the completed review as a
+    timeout. A malformed class is malformed input: fall back to the severity
+    axis, never raise.
+    """
+    from src.core.acceptance import blocks, any_blocking_class
+
+    for bad in ([], {}, ["a"], None, 123, ("x",)):
+        assert blocks({"issue_class": bad, "severity": "LOW"}) is False, (
+            f"malformed class {bad!r} must not veto"
+        )
+    # the severity axis still applies to a malformed class
+    assert blocks({"issue_class": [], "severity": "CRITICAL"}) is True
+    assert not any_blocking_class([{"issue_class": {}, "severity": "LOW"}])
+
+
+def test_entire_status_fail_without_findings_vetoes():
+    """A sensor that RAN and returned ``fail`` must veto with NO findings.
+
+    ``merge_entire_findings`` handled non-empty findings and the
+    skipped/error/None statuses, but a bare ``fail`` with an empty findings list
+    hit neither branch and contributed NOTHING — so a sensor that explicitly
+    rejected the review could still be accepted. Measured before the fix:
+    acceptance over ``merge_entire_findings([], [], "fail")`` was True.
+    """
+    from src.core.acceptance import (
+        merge_entire_findings, any_blocking_class, derive_acceptance,
+    )
+
+    merged = merge_entire_findings([], [], "fail")
+    assert merged, "a failed sensor must leave a trace"
+    assert any_blocking_class(merged), "and that trace must veto"
+    assert not derive_acceptance(
+        findings=merged, cto_v="PASS", coo_v="PASS", cto_score=90, coo_score=90
+    )
+    # control: a sensor that ran CLEAN still adds nothing
+    assert merge_entire_findings([], [], "pass") == []
+
+
+def test_parse_failed_is_part_of_the_shared_predicate(monkeypatch):
+    """``parse_failed`` must gate the ASYNC path too, not only director's.
+
+    bookbag.py:145-149 states ``accepted`` is derived from
+    cto_verdict/coo_verdict/cto_score/coo_score/has_critical/parse_failed.
+    adversarial_reviewer's parse-failure branches return verdict=PASS with NO
+    findings, so a judge whose output could not be parsed is indistinguishable
+    from a real approval on every axis EXCEPT this one. director gates on it
+    (director.py:800-806, ``and not parse_failed``); conductor and issue_bridge
+    did not — so a broken judge could vote to accept work nobody reviewed.
+    """
+    from src.core.acceptance import derive_acceptance
+
+    assert not derive_acceptance(
+        findings=[], cto_v="PASS", coo_v="PASS", cto_score=90, coo_score=90,
+        parse_failed=True,
+    ), "the ONE predicate must refuse an unparseable judge"
+
+    bag = {
+        "cto_verdict": "PASS", "coo_verdict": "PASS",
+        "cto_score": 90, "coo_score": 90,
+        "cto_findings": [], "coo_findings": [],
+        "cto_parse_failed": True, "coo_parse_failed": False,
+    }
+    monkeypatch.setattr(conductor, "read_bookbag", lambda bead, repo: bag)
+    monkeypatch.setattr(
+        conductor, "locked_update_bookbag",
+        lambda bead, repo, lock_timeout=10.0, **kw: {**bag, **kw},
+    )
+    assert conductor._persist_acceptance("bead", "PASS", "PASS") is False
+
+
+def test_gate_disabled_finding_is_persisted(monkeypatch):
+    """The ``gate_disabled`` record must reach DISK, not just a local list.
+
+    The only reason a never-ran sensor is RECORDED and not vetoed is that
+    "never ran" stops being indistinguishable from "passed". But
+    ``_persist_acceptance`` merged the finding into a local variable and
+    persisted only ``accepted``, so the record was computed and thrown away —
+    the visibility that justified not vetoing did not exist.
+    """
+    from src.core.acceptance import blocks
+
+    bag = {
+        "cto_verdict": "PASS", "coo_verdict": "PASS",
+        "cto_score": 90, "coo_score": 90,
+        "cto_findings": [], "coo_findings": [],
+        "entire_findings": [], "entire_status": "skipped",
+    }
+    seen = {}
+
+    def _stub(bead, repo, lock_timeout=10.0, **kw):
+        seen.update(kw)
+        return {**bag, **kw}
+
+    monkeypatch.setattr(conductor, "read_bookbag", lambda bead, repo: bag)
+    monkeypatch.setattr(conductor, "locked_update_bookbag", _stub)
+    conductor._persist_acceptance("bead", "PASS", "PASS")
+
+    persisted = seen.get("findings") or []
+    assert any(f.get("issue_class") == "gate_disabled" for f in persisted), (
+        f"gate_disabled must be persisted; got {persisted!r}"
+    )
+    assert not any(blocks(f) for f in persisted), "still recorded, NOT blocking"
