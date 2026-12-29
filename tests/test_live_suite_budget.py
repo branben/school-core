@@ -26,11 +26,32 @@ _LIVE_FILE = Path(__file__).parent / "test_live_golden_path.py"
 
 
 def _load_live_module():
-    """Load the live test module by path (independent of pytest import mode)."""
+    """Load the live test module by path (independent of pytest import mode).
+
+    With the reachability probes DISABLED for the duration of the load. The
+    module evaluates `@pytest.mark.skipif(not _omniroute_reachable(), ...)` at
+    import time and each probe opens a real connection to the gateway; these
+    budget guards are deliberately hermetic, and a gateway that accepts the
+    connection but never answers stalls collection for the probe's whole
+    timeout (greptile P2, #212). The probe's RESULT is irrelevant here -- a
+    budget guard only needs the module's constants -- so it is stubbed out
+    rather than waited on.
+    """
+    import urllib.request
+
+    real_urlopen = urllib.request.urlopen
+
+    def _refuse_network(*args, **kwargs):
+        raise OSError("network access is disabled while loading the live module")
+
     spec = importlib.util.spec_from_file_location("_live_golden_path_under_test", _LIVE_FILE)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    urllib.request.urlopen = _refuse_network
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        urllib.request.urlopen = real_urlopen
     return module
 
 
@@ -72,8 +93,61 @@ def test_live_token_floor_matches_the_transport_default():
     assert _LIVE.LIVE_TOKEN_FLOOR == int(params["max_tokens"].default)
 
 
+def _whole_run_worst_case_s() -> float:
+    """The seconds one full live run is allowed to take, read from the code.
+
+    The marker is a WHOLE-TEST cutoff, while `run_all_phases` walks every phase
+    and re-walks the sequence up to `max_retries` times -- so a budget sized for
+    one phase kills a slow run before it can report its result (greptile P2,
+    #212). Derived from both objects' own defaults, never hand-written.
+    """
+    from src.crew.phase_orchestrator import PHASES, PhaseOrchestrator
+
+    params = inspect.signature(OmniRouteTransport.__init__).parameters
+    per_phase = (
+        float(params["timeout"].default) * int(params["max_tool_turns"].default)
+    )
+    attempts = int(inspect.signature(PhaseOrchestrator.__init__).parameters[
+        "max_retries"].default)
+    return per_phase * len(PHASES) * attempts
+
+
 def test_live_timeout_is_derived_not_hand_written():
     """The budget must track the transport's config if that config changes."""
-    params = inspect.signature(OmniRouteTransport.__init__).parameters
-    worst_case = float(params["timeout"].default) * int(params["max_tool_turns"].default)
-    assert _LIVE.LIVE_TIMEOUT_S == math.ceil(worst_case * 1.25)
+    assert _LIVE.LIVE_TIMEOUT_S == math.ceil(_whole_run_worst_case_s() * 1.25)
+
+
+def test_live_timeout_marker_covers_a_whole_run():
+    """A marker sized for ONE phase kills a run that is merely slow, not hung."""
+    needed = _whole_run_worst_case_s()
+    assert _LIVE.LIVE_TIMEOUT_S >= needed, (
+        f"LIVE_TIMEOUT_S={_LIVE.LIVE_TIMEOUT_S}s is a whole-test marker but one "
+        f"run can need {needed}s; the run would be killed before it could "
+        f"report its result (greptile P2, #212)"
+    )
+
+
+def test_loading_the_live_module_opens_no_socket(monkeypatch):
+    """Collecting the offline budget guards must not contact the gateway.
+
+    The live module evaluates `@pytest.mark.skipif(not _omniroute_reachable(),
+    ...)` at import time and each probe opens a real connection; a gateway that
+    accepts but never answers stalls collection for the probe's whole timeout
+    (greptile P2, #212).
+    """
+    import urllib.request
+
+    calls: list = []
+
+    def _record(*args, **kwargs):
+        calls.append(args)
+        raise OSError("blocked")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _record)
+
+    _load_live_module()
+
+    assert calls == [], (
+        f"loading the live test module opened {len(calls)} connection(s) to the "
+        f"gateway; the offline budget guards must be hermetic"
+    )

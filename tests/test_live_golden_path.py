@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from src.crew.phase_orchestrator import PHASES, PhaseOrchestrator
 from src.tools.omni_relay import OmniRouteTransport, from_env as _omni_from_env
 
 # --- live-suite budgets ------------------------------------------------------
@@ -38,9 +39,20 @@ _LIVE_PHASE_WORST_CASE_S = (
     float(_TRANSPORT_PARAMS["timeout"].default)
     * int(_TRANSPORT_PARAMS["max_tool_turns"].default)
 )
+# `pytest.mark.timeout` is a WHOLE-TEST cutoff, and this test drives a whole
+# run: `run_all_phases` walks every phase, and re-walks the sequence up to
+# `max_retries` times when a phase fails. A budget sized for ONE phase
+# therefore killed slow runs before they could report their result (greptile
+# P2, #212), so the marker is derived from the run's allowed work instead.
+_ORCHESTRATOR_PARAMS = inspect.signature(PhaseOrchestrator.__init__).parameters
+_LIVE_RUN_WORST_CASE_S = (
+    _LIVE_PHASE_WORST_CASE_S
+    * len(PHASES)
+    * int(_ORCHESTRATOR_PARAMS["max_retries"].default)
+)
 # 25% headroom over the worst case, so a slow-but-alive model is not mistaken
 # for a hung one.
-LIVE_TIMEOUT_S = math.ceil(_LIVE_PHASE_WORST_CASE_S * 1.25)
+LIVE_TIMEOUT_S = math.ceil(_LIVE_RUN_WORST_CASE_S * 1.25)
 # The floor is the transport's own default response budget: a live run below
 # it is out of spec. 800 was measured to truncate the implement phase
 # (school-core-q49d: finish=length before a tool call was emitted).

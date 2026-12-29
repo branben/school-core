@@ -110,6 +110,15 @@ class PhaseOrchestrator:
                 try:
                     self.transport.last_tool_calls_made = 0
                     self.transport.last_read_tools_used = False
+                    # `last_usage` is written by the transport on every
+                    # exchange and SURVIVES across calls on a reused transport,
+                    # so the failure path's fallback below would re-report the
+                    # previous phase's token counts for a phase that failed
+                    # before the upstream answered -- traffic already counted
+                    # once, inflating the run totals (greptile P2, #212).
+                    # Cleared here, the fallback reads THIS attempt's usage, or
+                    # nothing.
+                    self.transport.last_usage = None
                 except AttributeError:
                     pass
             try:
