@@ -549,7 +549,6 @@ def call_model(
     # Phase wiring: when a phase is provided, inject the phase system prompt
     # and resolve the tool subset for that phase.
     phase_tools = None
-    phase_system_text = None
     if phase:
         try:
             from src.crew.phase_prompts import (
@@ -563,7 +562,6 @@ def call_model(
                     extra_context=extra_context or "",
                 ) or phase_prompt
             if phase_prompt:
-                phase_system_text = phase_prompt
                 if system_prompt:
                     system_prompt = phase_prompt + "\n\n" + system_prompt
                 else:
@@ -695,13 +693,21 @@ def call_model(
                                 return results if isinstance(results, list) else []
                         reg = _ListTools(phase_tools)
                 if reg is not None:
-                    eff_prompt = prompt
-                    if phase_system_text:
-                        eff_prompt = phase_system_text + "\n\n" + prompt
+                    # `system_prompt` already carries the phase prompt: the
+                    # block above merges them (`system_prompt = phase_prompt +
+                    # "\n\n" + system_prompt`). Sending it as a real system
+                    # message is what the tool-less path does via `messages`,
+                    # so the tool path must send it too -- otherwise an
+                    # ordinary call loses its role instructions and output
+                    # requirements (greptile P1, #212). It must NOT also be
+                    # prepended to the user turn, or the phase prompt is sent
+                    # twice.
                     # `metrics` is the caller's per-call sink. Passing it is what
                     # lets the orchestrator see the traffic even when IT did not
                     # build the transport (school-core-fosu).
-                    out = t.complete_with_tools(eff_prompt, reg, metrics=metrics)
+                    out = t.complete_with_tools(
+                        prompt, reg, metrics=metrics,
+                        system_prompt=system_prompt)
                     if isinstance(out, (bytes, bytearray)):
                         return out.decode("utf-8", errors="replace")
                     return str(out)

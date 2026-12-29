@@ -290,6 +290,24 @@ def _is_tool_error(content: str) -> bool:
     return False
 
 
+def _gateway_base_from_env() -> str:
+    """The transport's `base_url` for the configured gateway.
+
+    `OMNIROUTE_BASE` is the CREW's variable and it carries an OpenAI-style
+    `/v1` suffix (`src/crew/executor.py:15`), because `_omniroute_call` posts
+    to `f"{omniroute_base()}/chat/completions"`. THIS transport posts to
+    `f"{base_url}/v1/chat/completions"`, so the suffix is stripped exactly
+    once -- otherwise the path becomes `/v1/v1/chat/completions`.
+
+    Resolved through the crew's own resolver instead of re-reading the env var
+    here: a second reader is how the preflight, the crew and the test guard
+    drift onto different hosts (`tests/test_gateway_base_override.py`).
+    """
+    from src.crew.executor import omniroute_base
+    base = omniroute_base()
+    return base[:-3] if base.endswith("/v1") else base
+
+
 class OmniRouteTransport:
     """A `RelayTransport` that calls one pinned OmniRoute endpoint.
 
@@ -477,6 +495,7 @@ class OmniRouteTransport:
     def complete_with_tools(
         self, prompt: str, tools: Any, *, max_turns: int | None = None,
         metrics: ToolCallMetrics | None = None,
+        system_prompt: str | None = None,
     ) -> bytes:
         """Run a bounded tool loop on this transport and return the answer.
 
@@ -512,8 +531,15 @@ class OmniRouteTransport:
             raise TransportError("max_turns must be at least 1")
 
         schemas = tools.definitions()
-        messages: list[dict[str, Any]] = [
-            {"role": "user", "content": prompt}]
+        messages: list[dict[str, Any]] = []
+        if isinstance(system_prompt, str) and system_prompt.strip():
+            # The caller's role instructions have to reach the model on THIS
+            # path too. The executor holds them in `system_prompt` and puts
+            # them in `messages` on the tool-less path; sending only the prompt
+            # here silently dropped them, so an ordinary student call lost its
+            # role and its output requirements (greptile P1, #212).
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
 
         # Reset tool usage tracking for this call. These two fields stay for the
         # `evidence` snapshot, but they are shared by every call on this
@@ -677,6 +703,14 @@ class OmniRouteTransport:
         key = os.environ.get("OMNIROUTE_API_KEY", "")
         if not key:
             raise TransportError("OMNIROUTE_API_KEY is not set")
+        if "base_url" not in over:
+            # Same env var, same host as the crew's own request path. Without
+            # this the tool path posted to the transport default
+            # (`http://localhost:20128`) while `_omniroute_call` posted to
+            # `omniroute_base()` -- so with OMNIROUTE_BASE set to a remote or
+            # tunnelled gateway the two paths hit different hosts, and a crew
+            # with no local gateway failed outright (greptile P1, #212).
+            over["base_url"] = _gateway_base_from_env()
         return cls(api_key=key, **over)
 
 
