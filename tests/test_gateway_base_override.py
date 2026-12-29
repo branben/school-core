@@ -90,6 +90,26 @@ def test_request_url_follows_the_env_override(monkeypatch):
     assert seen["url"].startswith("https://tunnel.example.com/v1/"), seen
 
 
+def test_the_legacy_spelling_cannot_make_the_preflight_false_green(monkeypatch):
+    """The preflight must probe the base the CREW actually calls.
+
+    `OMNIROUTE_BASE_URL` is a legacy spelling that the crew never honours --
+    `executor.omniroute_base()` reads `OMNIROUTE_BASE` and nothing else. If
+    the preflight honoured the legacy spelling, an operator with only that
+    variable set would get a GREEN probe of a gateway the crew never calls,
+    which is the false green this module exists to prevent.
+    """
+    monkeypatch.delenv("OMNIROUTE_BASE", raising=False)
+    monkeypatch.setenv("OMNIROUTE_BASE_URL", "https://tunnel.example.com/v1")
+    from src.tools import gateway_preflight
+
+    assert gateway_preflight.default_gateway_url() == (
+        executor.omniroute_base() + "/models"
+    ), (
+        "the preflight probes a base the crew never calls -- a false green"
+    )
+
+
 def test_preflight_probes_the_same_base_as_the_crew(monkeypatch):
     """The preflight must not probe a different host than the crew calls."""
     monkeypatch.setenv("OMNIROUTE_BASE", "https://tunnel.example.com/v1")

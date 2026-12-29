@@ -47,14 +47,21 @@ def default_gateway_url() -> str:
 
     It MUST be the same base the crew calls, or the preflight reports a
     healthy gateway while every real call goes somewhere else - a false
-    green. ``OMNIROUTE_BASE`` is the crew's variable; ``OMNIROUTE_BASE_URL``
-    is the legacy spelling, kept as a fallback.
+    green. So it is derived from the CREW'S OWN resolver
+    (``executor.omniroute_base()``) rather than from a second reading of the
+    environment: a second reader is how the preflight, the crew and the test
+    guard drift onto different hosts.
+
+    ``OMNIROUTE_BASE`` is the crew's variable and the only one it honours.
+    ``OMNIROUTE_BASE_URL`` is a legacy spelling the crew NEVER reads, so
+    honouring it HERE would probe a gateway the crew does not call - the
+    false green this module exists to prevent.
     """
-    return (
-        os.environ.get("OMNIROUTE_BASE")
-        or os.environ.get("OMNIROUTE_BASE_URL")
-        or "http://localhost:20128/v1"
-    ).rstrip("/") + "/models"
+    # Imported lazily, like `omni_relay._gateway_base_from_env`: the crew
+    # imports the tools, so a module-level import here would be a cycle.
+    from src.crew.executor import omniroute_base
+
+    return omniroute_base() + "/models"
 
 
 # Kept for backwards compatibility. Call ``default_gateway_url()`` so the
