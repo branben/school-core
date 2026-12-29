@@ -65,10 +65,14 @@ _EXT_TO_LANG = {
 #: That killed every `pnpm lint` / `pnpm test` verify command with a
 #: CRITICAL verify_failed finding, so no PR could ever be accepted.
 #:
-#: `/nix` is therefore listed ALONGSIDE `/nix/store`: the store holds the
-#: toolchain, `/nix` grants the parent entry the resolver needs.
+#: `/nix` is deliberately NOT listed here. A `(subpath "/nix")` entry is a
+#: `file-read*` grant, so it permits readdir AND read of everything beneath
+#: it - including `/nix/var`, which holds the nix daemon's state (profiles,
+#: gcroots, the store database). Candidate-declared verify commands must not
+#: be able to read that. The parent ENTRY the resolver needs is granted by
+#: `write_sandbox_profile`'s ancestor handling (`file-read-metadata` per
+#: ancestor), so the read surface stops at the toolchain: `/nix/store`.
 VERIFY_READABLE_PATHS = [
-    Path("/nix"),
     Path("/nix/store"),
     Path("/System"),
     Path("/usr"),
@@ -376,8 +380,11 @@ def run_verify_gate(
             # "verified-failed" verdict either — that turned every unrunnable
             # direct/manual gate into a CRITICAL build finding and zeroed the
             # adversarial score. Report the soft-skip the callers already
-            # surface loudly (bridge log, director LOW advisory), and let
-            # VERIFY_GATE_STRICT=1 escalate the skip to a veto upstream.
+            # surface loudly (bridge log, director finding). The GATE keeps its
+            # visible non-pass; acceptance fail-closes on it independently —
+            # `verification_skipped` is a blocking class in
+            # src/core/acceptance.py, so a skipped gate refuses acceptance by
+            # DEFAULT and VERIFY_GATE_STRICT only escalates the SEVERITY.
             return _skipped_verdict(
                 "(contract)",
                 "No frozen verification contract — candidate cannot self-verify. "
