@@ -18,6 +18,8 @@ those behaviours are already covered deterministically by the hermetic suite
 """
 from __future__ import annotations
 
+import inspect
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -26,7 +28,31 @@ import pytest
 
 from src.tools.omni_relay import OmniRouteTransport, from_env as _omni_from_env
 
-pytestmark = pytest.mark.live
+# --- live-suite budgets ------------------------------------------------------
+# Every number here is DERIVED from the transport's own configuration, so a
+# budget cannot drift from the code that actually runs it.
+_TRANSPORT_PARAMS = inspect.signature(OmniRouteTransport.__init__).parameters
+# One phase = one complete_with_tools call = up to max_tool_turns HTTP
+# requests, each bounded by the transport's per-request timeout.
+_LIVE_PHASE_WORST_CASE_S = (
+    float(_TRANSPORT_PARAMS["timeout"].default)
+    * int(_TRANSPORT_PARAMS["max_tool_turns"].default)
+)
+# 25% headroom over the worst case, so a slow-but-alive model is not mistaken
+# for a hung one.
+LIVE_TIMEOUT_S = math.ceil(_LIVE_PHASE_WORST_CASE_S * 1.25)
+# The floor is the transport's own default response budget: a live run below
+# it is out of spec. 800 was measured to truncate the implement phase
+# (school-core-q49d: finish=length before a tool call was emitted).
+LIVE_TOKEN_FLOOR = int(_TRANSPORT_PARAMS["max_tokens"].default)
+# The live suite's effective budget. An env override is allowed, but the
+# guard test in tests/test_live_suite_budget.py fails if it drops below the
+# floor — so the truncation cannot come back silently.
+LIVE_MAX_TOKENS = int(os.environ.get("OMNIROUTE_MAX_TOKENS", str(LIVE_TOKEN_FLOOR)))
+# The live suite needs a far larger budget than the repo-wide 60s, and raising
+# the GLOBAL timeout would loosen the hermetic suite's kill switch. A
+# per-test marker keeps the 60s default exactly where it belongs.
+pytestmark = [pytest.mark.live, pytest.mark.timeout(LIVE_TIMEOUT_S)]
 
 
 def _omniroute_reachable() -> bool:
@@ -64,7 +90,7 @@ def test_live_golden_path_full_loop(tmp_path):
     wiring_model = os.environ.get(
         "OMNIROUTE_WIRING_MODEL", "nous/upstage/solar-mini-4-5:free"
     )
-    max_tokens = int(os.environ.get("OMNIROUTE_MAX_TOKENS", "800"))
+    max_tokens = LIVE_MAX_TOKENS
     try:
         transport = _omni_from_env(model=wiring_model, max_tokens=max_tokens)
     except Exception:
@@ -114,12 +140,20 @@ def test_live_golden_path_full_loop(tmp_path):
     for phase in expected_phases:
         assert phase in results, f"phase '{phase}' missing from results"
 
-    # Read-only phases must have produced substantive output.
+    # A FAILED phase has no output BY CONSTRUCTION: the orchestrator's failure
+    # path returns PhaseResult(success=False, error=...) and never sets
+    # `output`. Asserting on `output` first therefore reports a failed phase
+    # as "produced no substantive output" and HIDES the real error — which is
+    # how a tool-loop exhaustion read as a missing-output bug
+    # (school-core-8mar). Assert the outcome first, then the content.
     for phase in ("prime", "plan", "review"):
         r = results[phase]
+        assert getattr(r, "success", False), (
+            f"phase '{phase}' failed: {getattr(r, 'error', '')}"
+        )
         out = getattr(r, "output", None)
         assert isinstance(out, str) and len(out.strip()) > 20, (
-            f"phase '{phase}' produced no substantive output"
+            f"phase '{phase}' succeeded but produced no substantive output"
         )
 
     # The real model must have actually used tools.
@@ -166,7 +200,7 @@ def test_live_golden_path_full_value(tmp_path):
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), capture_output=True, check=True)
 
     transport = _omni_from_env(
-        model=_PAID_MODEL, max_tokens=int(os.environ.get("OMNIROUTE_MAX_TOKENS", "800"))
+        model=_PAID_MODEL, max_tokens=LIVE_MAX_TOKENS
     )
     from src.crew.phase_orchestrator import PhaseOrchestrator
     orch = PhaseOrchestrator(transport=transport, root=repo, bead_id="live-full")

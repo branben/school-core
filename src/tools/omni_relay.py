@@ -305,7 +305,7 @@ class OmniRouteTransport:
         base_url: str = "http://localhost:20128",
         timeout: float = 180.0,
         max_tokens: int = 4000,
-        max_tool_turns: int = 8,
+        max_tool_turns: int = 24,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
@@ -318,6 +318,13 @@ class OmniRouteTransport:
         self.max_tokens = int(max_tokens)
         #: Upper bound on tool round-trips per completion. A model that never
         #: emits a final answer must exhaust this and raise, not spin.
+        #: 8 was measured too small for real work (school-core-8mar). A live
+        #: golden-path run spent 16 tool calls across those 8 turns on the
+        #: `prime` phase and 14 on `validate`, still needed tools on the last
+        #: turn, and hard-raised "tool loop exceeded 8 turns without a final
+        #: answer". The forced-text-only turn cannot rescue a phase that is
+        #: still mid-work on turn 8 — it only converts a model that has
+        #: stopped asking for tools. 24 gives a real phase room to finish.
         self.max_tool_turns = max(1, int(max_tool_turns))
         #: Both are recorded on every call so a substituted model is visible
         #: in evidence rather than hidden behind a friendly route name.
