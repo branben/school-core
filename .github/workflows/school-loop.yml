@@ -197,7 +197,23 @@ jobs:
       # openrouter connections / 403 free-tier walls — every fallback then
       # burns the full timeout and dies (#339 retry loop, Aug 24 → Sep 23).
       # src/crew/executor.py reads this and passes it as params.metadata.model.
-      A2A_FALLBACK_MODEL: gemini/gemini-3-flash-preview
+      # Measured 2026-12-15: gemini/gemini-3-flash-preview is a DEAD credential
+      # (401 invalid_api_key) — every escalation died there. The fallback is now
+      # nous/upstage/solar-mini-4-5:free (our own Nous portal key, free tier, no
+      # credit requirement): readiness gate 3/3, A2A task OK in 4.6s.
+      # openrouter/free cleared only 1/3 of gate samples; openrouter/auto 402s
+      # inside the skill (its request asks for more tokens than the key affords).
+      A2A_FALLBACK_MODEL: nous/upstage/solar-mini-4-5:free
+      # Pin the coder role to a pool that actually answers. The static
+      # COMBO_MAP default and the ACRouter's learned experience both pointed
+      # at mistral, whose OmniRoute credentials were all expired (401) on
+      # 2026-12-15 — the director's readiness probe returned 0.0 and every
+      # issue was refused with "coder not ready". An operator pin beats the
+      # learned router on purpose (src/crew/executor.py:combo_override).
+      # openrouter's PAID key is not usable here: it can only afford ~2130 of
+      # the 4096 tokens school-core requests (402 "requires more credits").
+      # The auto alias answers in 1.0-2.7s and codes correctly.
+      SCHOOL_COMBO_CODER: openrouter/auto
       SCHOOL_REVIEW_SERIAL: "1"
       # Model API key for the spawned agent — Hermes needs this to make LLM calls.
       # Without it, the agent starts, gets 402, exits silently (no status file).
