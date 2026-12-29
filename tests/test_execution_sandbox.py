@@ -58,6 +58,147 @@ def test_read_confined_profile_allows_toolchain_and_scratch_only(tmp_path):
     assert "(deny network*)" in text
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt integration test")
+def test_profile_grants_ancestor_entries_so_path_resolvers_can_walk(tmp_path):
+    """Every ancestor of a granted path must be stat-able.
+
+    A `(subpath X)` grant covers X and everything beneath it, but NOT the
+    directory entry for X's parent. A resolver that walks a path component
+    by component -- node's `realpathSync` does, via `fs.lstat` on each
+    ancestor -- dies with EPERM on the first ancestor it cannot stat,
+    before it ever reaches the granted subtree.
+
+    Measured live, in this order: granting `/nix/store` without `/nix` gave
+    "EPERM ... lstat '/nix'"; adding `/nix` moved the identical failure to
+    `/var`; adding `/var` moved it to the scratch TMPDIR. One ancestor
+    entry per level is the general fix; adding paths one at a time is not.
+
+    This guards `write_sandbox_profile` -- the builder was the bug site.
+    """
+    import subprocess
+
+    executable = sandbox_exec_path()
+    assert executable is not None
+    profile = tmp_path / "ancestors.sb"
+
+    write_sandbox_profile(
+        profile,
+        writable_paths=[tmp_path],
+        allow_network=False,
+        confine_reads=True,
+        readable_paths=[Path("/nix/store"), Path("/usr")],
+    )
+    text = profile.read_text()
+    assert '(allow file-read-metadata (literal "/nix"))' in text, (
+        "the parent entry of /nix/store must be granted as a literal"
+    )
+    assert '(allow file-read* (literal "/nix"))' not in text, (
+        "ancestor entries must NOT be granted with file-read*: a "
+        "(literal DIR) under file-read* also permits readdir of DIR, so "
+        "every ancestor would become listable"
+    )
+
+    # Every ancestor of every granted path must be stat-able. `/` is always
+    # granted by the builder and is skipped here.
+    ancestors: set[str] = set()
+    for base in (tmp_path, Path("/nix/store"), Path("/usr")):
+        current = Path(base).resolve()
+        while current.parent != current:
+            ancestors.add(str(current.parent))
+            current = current.parent
+
+    for ancestor in sorted(a for a in ancestors if a != "/"):
+        result = subprocess.run(
+            [executable, "-f", str(profile), "/bin/ls", "-d", ancestor],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, (
+            f"ancestor {ancestor} is not stat-able under the read-confined "
+            f"profile (rc={result.returncode}: {result.stderr.strip()}); a "
+            f"component-walking resolver (node's realpathSync) dies here with "
+            f"EPERM before reaching any granted subtree"
+        )
+
+    # The ancestor grant must be metadata-only. tmp_path.parent is an
+    # ancestor of the writable scratch path but is NOT itself granted, so
+    # its ENTRY must be stat-able while its CONTENTS stay unlistable.
+    outside_ancestor = str(tmp_path.parent)
+    listed = subprocess.run(
+        [executable, "-f", str(profile), "/bin/ls", outside_ancestor],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert listed.returncode != 0, (
+        f"ancestor {outside_ancestor} is LISTABLE under the read-confined "
+        f"profile; ancestor grants must use file-read-metadata, not "
+        f"file-read*, so that granting a directory entry does not also "
+        f"expose its contents"
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt integration test")
+def test_verify_gate_readable_paths_allow_stat_of_the_nix_parent(tmp_path):
+    """The verify gate's OWN readable set must permit stat('/nix').
+
+    This is the regression that blocked every live run: the sandbox granted
+    `(subpath "/nix/store")` but not `/nix`, so node's module resolver died
+    at startup with "EPERM: operation not permitted, lstat '/nix'". The
+    verify gate then reported CRITICAL verify_failed for `pnpm lint` and
+    `pnpm test`, which vetoed acceptance in `src/core/director.py`
+    (`has_blocking_finding`) even when both judges returned PASS.
+
+    Guarding the caller's path set alone would NOT catch this, and neither
+    would guarding the builder alone catch the caller's set: both layers
+    were implicated. `write_sandbox_profile` did not grant ancestor
+    entries (the general defect); `VERIFY_READABLE_PATHS` was also missing
+    `/nix` outright (the specific one). This test pins the caller's set
+    end-to-end; `test_profile_grants_ancestor_entries_so_path_resolvers_can_walk`
+    pins the builder.
+    """
+    import subprocess
+
+    from src.review.verify_gate import VERIFY_READABLE_PATHS
+
+    executable = sandbox_exec_path()
+    assert executable is not None
+    profile = tmp_path / "verify.sb"
+
+    write_sandbox_profile(
+        profile,
+        writable_paths=[tmp_path],
+        allow_network=False,
+        confine_reads=True,
+        readable_paths=list(VERIFY_READABLE_PATHS),
+    )
+    result = subprocess.run(
+        [executable, "-f", str(profile), "/bin/ls", "-d", "/nix"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"the verify gate's sandbox cannot stat '/nix' "
+        f"(rc={result.returncode}: {result.stderr.strip()}); node/pnpm "
+        f"verify commands will fail with EPERM before they run"
+    )
+
+    # The store itself must still be readable — the parent grant is
+    # additive, not a replacement for the toolchain path.
+    store = subprocess.run(
+        [executable, "-f", str(profile), "/bin/ls", "/nix/store"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert store.returncode == 0, (
+        f"granting /nix must not break the store grant "
+        f"(rc={store.returncode}: {store.stderr.strip()})"
+    )
+
+
 def test_sandbox_exec_is_only_advertised_on_supported_macos():
     path = sandbox_exec_path()
     if sys.platform == "darwin":

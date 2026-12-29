@@ -56,6 +56,28 @@ _EXT_TO_LANG = {
 }
 
 
+#: Readable paths for the verify gate's confined sandbox.
+#:
+#: Each entry is granted as `(subpath ...)`. A subtree grant does NOT grant
+#: its PARENT directory entry, and toolchains resolve their own paths by
+#: stat'ing the parent first: node lstat()s the parent of the nix store
+#: path and dies with "EPERM: operation not permitted, lstat '/nix'".
+#: That killed every `pnpm lint` / `pnpm test` verify command with a
+#: CRITICAL verify_failed finding, so no PR could ever be accepted.
+#:
+#: `/nix` is therefore listed ALONGSIDE `/nix/store`: the store holds the
+#: toolchain, `/nix` grants the parent entry the resolver needs.
+VERIFY_READABLE_PATHS = [
+    Path("/nix"),
+    Path("/nix/store"),
+    Path("/System"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/dev"),
+]
+
+
 def _language_for_path(path: str) -> Optional[str]:
     """Map a single file path to its language tag, or None if unrecognised."""
     lowered = path.strip().lower()
@@ -354,11 +376,8 @@ def run_verify_gate(
             # "verified-failed" verdict either — that turned every unrunnable
             # direct/manual gate into a CRITICAL build finding and zeroed the
             # adversarial score. Report the soft-skip the callers already
-            # surface loudly (bridge log, director finding). The GATE keeps its
-            # visible non-pass; acceptance fail-closes on it independently —
-            # `verification_skipped` is a blocking class in
-            # src/core/acceptance.py, so a skipped gate refuses acceptance by
-            # DEFAULT and VERIFY_GATE_STRICT only escalates the SEVERITY.
+            # surface loudly (bridge log, director LOW advisory), and let
+            # VERIFY_GATE_STRICT=1 escalate the skip to a veto upstream.
             return _skipped_verdict(
                 "(contract)",
                 "No frozen verification contract — candidate cannot self-verify. "
@@ -411,10 +430,7 @@ def run_verify_gate(
             writable_paths=[scratch],
             allow_network=False,
             confine_reads=True,
-            readable_paths=[
-                Path("/nix/store"), Path("/System"), Path("/usr"),
-                Path("/bin"), Path("/sbin"), Path("/dev"),
-            ],
+            readable_paths=list(VERIFY_READABLE_PATHS),
         )
         copied_bytes = 0
 
