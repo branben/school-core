@@ -308,6 +308,37 @@ def _gateway_base_from_env() -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
+#: The per-phase tool-turn cap this build ships. 8 was measured too small for
+#: real work (school-core-8mar); 24 gives a phase room to finish.
+DEFAULT_MAX_TOOL_TURNS = 24
+
+#: The environment variable that retunes that cap without a code change.
+MAX_TOOL_TURNS_ENV = "OMNIROUTE_MAX_TOOL_TURNS"
+
+
+def resolve_max_tool_turns() -> int:
+    """The per-phase tool-turn cap, read from the environment at CALL time.
+
+    `OMNIROUTE_MAX_TOOL_TURNS` makes the cap a KNOB instead of a constant: the
+    8 -> 24 raise is unmeasured, so the next live run has to be able to try a
+    different value without a code change and a fresh review.
+
+    The environment only supplies the DEFAULT -- a caller that passes its own
+    cap keeps it, so a hermetic test that pins its cap is not moved by an
+    operator's environment. An unusable value falls back to the default rather
+    than raising: a typo must not crash a crew mid-run.
+    """
+    raw = os.environ.get(MAX_TOOL_TURNS_ENV, "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+    return DEFAULT_MAX_TOOL_TURNS
+
+
 class OmniRouteTransport:
     """A `RelayTransport` that calls one pinned OmniRoute endpoint.
 
@@ -323,7 +354,7 @@ class OmniRouteTransport:
         base_url: str = "http://localhost:20128",
         timeout: float = 180.0,
         max_tokens: int = 4000,
-        max_tool_turns: int = 24,
+        max_tool_turns: int | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
@@ -343,7 +374,18 @@ class OmniRouteTransport:
         #: answer". The forced-text-only turn cannot rescue a phase that is
         #: still mid-work on turn 8 — it only converts a model that has
         #: stopped asking for tools. 24 gives a real phase room to finish.
-        self.max_tool_turns = max(1, int(max_tool_turns))
+        #:
+        #: The cap is a KNOB, not a constant: `OMNIROUTE_MAX_TOOL_TURNS`
+        #: retunes it at call time, because the headroom above 8 has never
+        #: been spent -- the run that would have exercised 24 turns trips the
+        #: repeated-failure guard first. An explicit argument still wins, so
+        #: a hermetic test that pins its own cap is not moved by an
+        #: operator's environment.
+        self.max_tool_turns = max(
+            1,
+            int(resolve_max_tool_turns() if max_tool_turns is None
+                else max_tool_turns),
+        )
         #: Both are recorded on every call so a substituted model is visible
         #: in evidence rather than hidden behind a friendly route name.
         self.requested_model = model

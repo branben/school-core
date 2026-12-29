@@ -20,7 +20,7 @@ import inspect
 import math
 from pathlib import Path
 
-from src.tools.omni_relay import OmniRouteTransport
+from src.tools.omni_relay import OmniRouteTransport, resolve_max_tool_turns
 
 _LIVE_FILE = Path(__file__).parent / "test_live_golden_path.py"
 
@@ -61,7 +61,7 @@ _LIVE = _load_live_module()
 def test_live_suite_timeout_exceeds_one_phase_worst_case():
     """A phase must be able to use its whole worst-case budget and still finish."""
     params = inspect.signature(OmniRouteTransport.__init__).parameters
-    worst_case = float(params["timeout"].default) * int(params["max_tool_turns"].default)
+    worst_case = float(params["timeout"].default) * int(resolve_max_tool_turns())
     assert _LIVE.LIVE_TIMEOUT_S > worst_case, (
         f"live timeout {_LIVE.LIVE_TIMEOUT_S}s does not exceed one phase's "
         f"worst case {worst_case}s — the default invocation would kill the run"
@@ -105,7 +105,7 @@ def _whole_run_worst_case_s() -> float:
 
     params = inspect.signature(OmniRouteTransport.__init__).parameters
     per_phase = (
-        float(params["timeout"].default) * int(params["max_tool_turns"].default)
+        float(params["timeout"].default) * int(resolve_max_tool_turns())
     )
     attempts = int(inspect.signature(PhaseOrchestrator.__init__).parameters[
         "max_retries"].default)

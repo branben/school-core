@@ -27,17 +27,23 @@ from pathlib import Path
 import pytest
 
 from src.crew.phase_orchestrator import PHASES, PhaseOrchestrator
-from src.tools.omni_relay import OmniRouteTransport, from_env as _omni_from_env
+from src.tools.omni_relay import (
+    OmniRouteTransport,
+    from_env as _omni_from_env,
+    resolve_max_tool_turns,
+)
 
 # --- live-suite budgets ------------------------------------------------------
 # Every number here is DERIVED from the transport's own configuration, so a
 # budget cannot drift from the code that actually runs it.
 _TRANSPORT_PARAMS = inspect.signature(OmniRouteTransport.__init__).parameters
 # One phase = one complete_with_tools call = up to max_tool_turns HTTP
-# requests, each bounded by the transport's per-request timeout.
+# requests, each bounded by the transport's per-request timeout. The cap is
+# RESOLVED (it is env-tunable), so this budget follows the cap the run will
+# actually use instead of a literal that can drift away from it.
 _LIVE_PHASE_WORST_CASE_S = (
     float(_TRANSPORT_PARAMS["timeout"].default)
-    * int(_TRANSPORT_PARAMS["max_tool_turns"].default)
+    * int(resolve_max_tool_turns())
 )
 # `pytest.mark.timeout` is a WHOLE-TEST cutoff, and this test drives a whole
 # run: `run_all_phases` walks every phase, and re-walks the sequence up to
