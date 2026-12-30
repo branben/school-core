@@ -755,6 +755,17 @@ class OmniRouteTransport:
             # tunnelled gateway the two paths hit different hosts, and a crew
             # with no local gateway failed outright (greptile P1, #212).
             over["base_url"] = _gateway_base_from_env()
+        if over.get("timeout") is None:
+            # `executor.call_model` forwards ITS OWN `timeout`, whose default is
+            # `None` (`src/crew/executor.py:524`). Passed through, `__init__`'s
+            # `float(timeout)` raised TypeError, the executor's bare
+            # `except Exception: t = None` swallowed it, and EVERY phase call
+            # that did not name a timeout silently fell through to the
+            # tool-less `_omniroute_call` -- so the tool path this PR exists to
+            # deliver was dead for the common caller (school-core-jqaf). A
+            # `None` timeout means "no override", exactly like the two knobs
+            # below; a real value still wins.
+            over.pop("timeout", None)
         if "max_tool_turns" not in over:
             # The cap knob is read HERE, where configuration is composed --
             # see `__init__` for why it is not read at every construction

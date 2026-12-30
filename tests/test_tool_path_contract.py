@@ -157,3 +157,74 @@ def test_call_model_phase_path_forwards_the_system_prompt(monkeypatch):
         "instructions were dropped")
     assert _ROLE in seen["system_prompt"]
     assert seen["prompt"] == "do the thing"
+
+
+# --- the tool path must survive a default caller ---------------------------
+
+
+def test_from_env_treats_a_none_timeout_as_not_supplied(monkeypatch):
+    """`from_env(timeout=None)` must mean "no override", not a crash.
+
+    `call_model` forwards its own `timeout`, whose default is `None`
+    (`executor.py:524`). `from_env` passed it straight into `__init__`, where
+    `float(None)` raised TypeError -- so construction failed for every caller
+    that did not name a timeout (school-core-jqaf).
+    """
+    monkeypatch.setenv("OMNIROUTE_API_KEY", "test-key-not-real")
+
+    t = OmniRouteTransport.from_env(model="some/model:free", timeout=None)
+
+    assert t.timeout == 180.0
+
+
+def test_call_model_phase_path_uses_the_default_timeout(monkeypatch, tmp_path):
+    """A caller that omits `timeout` must still reach the TOOL path.
+
+    The bare `except Exception: t = None` around the construction swallowed the
+    TypeError and silently fell through to the tool-less `_omniroute_call` --
+    the same divergence between the two paths this module exists to prevent.
+    """
+    monkeypatch.setenv("OMNIROUTE_API_KEY", "test-key-not-real")
+    seen = {"tool": 0, "toolless": 0}
+
+    def _cwt(self, *a, **kw):
+        seen["tool"] += 1
+        return b"tool-path"
+
+    def _toolless(*a, **kw):
+        seen["toolless"] += 1
+        return _answer("tool-less")
+
+    monkeypatch.setattr(OmniRouteTransport, "complete_with_tools", _cwt)
+    monkeypatch.setattr(executor, "_omniroute_call", _toolless)
+
+    out = executor.call_model("coder", "go", phase="prime", root=tmp_path)
+
+    assert seen["tool"] == 1, (
+        "the phase path fell through to the tool-less call: from_env was "
+        "handed timeout=None and raised")
+    assert seen["toolless"] == 0
+    assert out == "tool-path"
+
+
+def test_call_model_phase_path_keeps_an_explicit_timeout(monkeypatch, tmp_path):
+    """Explicit wins over the resolved default, and the default still works."""
+    monkeypatch.setenv("OMNIROUTE_API_KEY", "test-key-not-real")
+    seen: dict = {}
+
+    def _cwt(self, *a, **kw):
+        seen["timeout"] = self.timeout
+        return b"ok"
+
+    monkeypatch.setattr(OmniRouteTransport, "complete_with_tools", _cwt)
+    monkeypatch.setattr(
+        executor, "_omniroute_call",
+        lambda *a, **kw: _answer("tool-less"))
+
+    executor.call_model("coder", "go", phase="prime", root=tmp_path, timeout=30)
+    assert seen.get("timeout") == 30.0
+
+    executor.call_model("coder", "go", phase="prime", root=tmp_path)
+    assert seen.get("timeout") == 180.0, (
+        "the default caller must get the transport's own default, not crash "
+        "into the tool-less path")
