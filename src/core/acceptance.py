@@ -79,6 +79,55 @@ ADVISORY_CLASSES = frozenset({
     "gate_disabled",
 })
 
+# The verify gate's marker for "this repo declares NO verify commands"
+# (``src/review/verify_gate.py``: ``_skipped_verdict("(discovery)", "No
+# typecheck/test/lint commands discovered in repo.")``).
+#
+# It is the ONE skip reason that means *not applicable* rather than *could not
+# run*. Every other reason — ``(nix)``, ``(sandbox)``, ``(flake)``,
+# ``(contract)``, ``(manifest)``, ``(toctou)``, ``(copy)``, ``(verify_gate)`` —
+# means the gate was supposed to run and did not, so it must keep vetoing.
+DISCOVERY_SKIP = "(discovery)"
+
+# The repo's ONE definition of "docs-only", taken from the set
+# ``scripts/review_gate.py`` already uses for its no-test-needed carve-out, so
+# the concept is expressed once rather than re-invented here.
+_DOCS_ONLY_SUFFIXES = (
+    ".md", ".txt", ".rst", ".yml", ".yaml", ".cfg", ".ini", ".toml", ".lock",
+)
+_DOCS_ONLY_NAMES = ("CODEOWNERS", ".gitignore", ".gitattributes")
+_DOCS_ONLY_NAME_PREFIXES = ("LICENSE", "CHANGELOG")
+_DOCS_ONLY_DIRS = ("docs/",)
+
+
+def _is_docs_path(raw) -> bool:
+    """True when ONE changed-file path is docs-only."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    path = raw.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith(_DOCS_ONLY_DIRS)
+        or name in _DOCS_ONLY_NAMES
+        or name.startswith(_DOCS_ONLY_NAME_PREFIXES)
+        or name.endswith(_DOCS_ONLY_SUFFIXES)
+    )
+
+
+def is_docs_only(changed_files) -> bool:
+    """True only when the change is a NON-EMPTY set of docs-only paths.
+
+    FAIL-CLOSED, deliberately. ``None``, an empty sequence, a bare string, or
+    any non-string/empty entry returns False. An *unknown* changed-file set must
+    never be read as docs-only: that would turn a missing fact into an
+    exemption, which is the same fail-open this module exists to remove.
+    """
+    if not changed_files or isinstance(changed_files, str):
+        return False
+    return all(_is_docs_path(path) for path in changed_files)
+
 
 def _class_of(finding):
     """The ``issue_class`` of a finding, or None when it carries none.
@@ -158,8 +207,36 @@ def any_blocking_class(findings) -> bool:
     return any(blocks(f) for f in findings)
 
 
+def not_applicable_verification_skip(verification_skipped_cmd=None,
+                                     changed_files=None) -> bool:
+    """True when a skipped verify gate is NOT-APPLICABLE rather than failed.
+
+    Both conditions are required, and this is the ONE definition of the
+    carve-out — ``derive_acceptance`` and the callers that need to report the
+    same decision (e.g. director's ``has_blocking_finding`` audit key) call
+    THIS, so the decision cannot drift from the acceptance decision.
+    """
+    return verification_skipped_cmd == DISCOVERY_SKIP and is_docs_only(changed_files)
+
+
+def without_not_applicable_skip(findings, *, verification_skipped_cmd=None,
+                                changed_files=None):
+    """Drop the ``verification_skipped`` finding when the skip was not-applicable.
+
+    The caller passes the cmd of THE skip for this review, so every
+    ``verification_skipped`` finding in it came from that one gate result.
+    ``verify_gate_error`` (the gate raised) is a DIFFERENT class and keeps
+    vetoing — "the gate crashed" is never not-applicable.
+    """
+    if not not_applicable_verification_skip(verification_skipped_cmd, changed_files):
+        return findings
+    return [f for f in (findings or [])
+            if _class_of(f) != "verification_skipped"]
+
+
 def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score,
-                      parse_failed=False) -> bool:
+                      parse_failed=False, verification_skipped_cmd=None,
+                      changed_files=None) -> bool:
     """The ONE acceptance rule.
 
     Accepted requires BOTH judges ``PASS`` at a FINITE score >= 50, with NO
@@ -178,6 +255,25 @@ def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score,
     derived from, and ``adversarial_reviewer``'s parse-failure branches return
     ``verdict=PASS`` with NO findings — so without this a judge whose raw output
     could not be parsed is indistinguishable from a real approval on every axis.
+
+    ``verification_skipped_cmd`` / ``changed_files`` are the NOT-APPLICABLE
+    carve-out, and they are a single rule expressed here rather than a second
+    acceptance site. When the verify gate skipped because the repo declares NO
+    verify commands (``DISCOVERY_SKIP``) *and* every changed file is docs-only,
+    the ``verification_skipped`` finding is not evidence that anything failed —
+    there was nothing to verify — so it does not veto. BOTH conditions are
+    required:
+
+    - ``(discovery)`` alone is a fail-open: a CODE change in a repo with no
+      verify manifest would be accepted with no verification at all, which is
+      exactly the defect ``BLOCKING_CLASSES`` exists to prevent.
+    - docs-only alone is a fail-open: a docs-only change whose gate genuinely
+      could not run (no Nix, no sandbox) would be accepted with no gate
+      evidence.
+
+    Both default to ``None``, so every existing caller keeps the fail-closed
+    behaviour: the exemption is opt-in and a caller that cannot supply the
+    changed-file set simply does not get it.
     """
     if cto_v != "PASS" or coo_v != "PASS":
         return False
@@ -190,7 +286,14 @@ def derive_acceptance(*, findings, cto_v, coo_v, cto_score, coo_score,
             return False
         if not math.isfinite(value) or value < 50:
             return False
-    return not any_blocking_class(findings)
+    return not any_blocking_class(
+        without_not_applicable_skip(
+            findings,
+            verification_skipped_cmd=verification_skipped_cmd,
+            changed_files=changed_files,
+        )
+    )
+
 
 
 # ── The entire pre-merge sensor's contribution to acceptance ────────────────

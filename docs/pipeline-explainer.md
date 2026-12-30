@@ -189,10 +189,12 @@ broken (no Nix), the teacher says "I can't check this" out loud instead of
 pretending the answer is right.
 
 **What's missing.** Under `VERIFY_GATE_STRICT=1` an unrunnable gate escalates to
-a real failure — that's wired but **not enabled** in the workflow (commented
-out). Analogy: the teacher has a strict-mode policy in the handbook, but today
-the class still runs in lenient mode where a broken calculator just means
-"skip."
+a real failure — that flag is set for the hosted school-loop job
+(`.github/workflows/school-loop.yml:257`). A soft-skip is loud either way: it
+refuses acceptance, because `verification_skipped` is a blocking class in
+`src/core/acceptance.py`. One exception — a docs-only change whose gate skipped
+with `(discovery)`, meaning the repo declares no verify commands — is
+NOT-APPLICABLE, so it does not veto. In strict mode no skip is exempt.
 
 ---
 
@@ -232,21 +234,22 @@ support, so she grades those on the written procedure alone.
 **What it does.** `src/entire_review.py` runs `entire review --profile general`
 as a pre-merge sensor before the two-judge review. Findings surface on the
 board and in notifications, and a **CRITICAL** finding vetoes acceptance
-(`conductor._persist_acceptance`). The sensor never overrides the *judges'*
-verdicts — it adds a mechanical backstop on top of them.
+(`src/core/acceptance.py::derive_acceptance`). The sensor never overrides the
+*judges'* verdicts — it adds a mechanical backstop on top of them.
 
 **Code:**
 
 ```python
-# conductor._persist_acceptance — the acceptance gate
-entire_findings = bag.get("entire_findings") or []
-if entire_findings and bag.get("entire_status") not in ("skipped", "error", None):
-    findings = findings + entire_findings
-has_critical = any(
-    str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH") for f in findings
+# src/core/acceptance.py::derive_acceptance — the one acceptance rule
+findings = merge_entire_findings(
+    findings, bag.get("entire_findings") or [], bag.get("entire_status"),
 )
-accepted = cto_v == "PASS" and coo_v == "PASS" and \
-    cto_score >= 50 and coo_score >= 50 and not has_critical
+accepted = derive_acceptance(
+    findings=findings,
+    cto_v=cto_v, coo_v=coo_v,
+    cto_score=cto_score, coo_score=coo_score,
+    parse_failed=parse_failed,
+)
 ```
 
 **What vetoes.** A **CRITICAL** or **HIGH** entire finding vetoes acceptance
