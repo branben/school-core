@@ -6,7 +6,24 @@ reads the operator's real ledger.
 import json
 import os as _os
 
+import pytest
+
 from src.crew.executor import _healthy_combo, filter_healthy_combos, _is_retired
+
+
+@pytest.fixture(autouse=True)
+def _preserve_probe_ledger(monkeypatch):
+    """MODEL_PROBE_LEDGER is process-global and these tests overwrite it.
+
+    Each test assigns the var and then POPS it in `finally`, so an operator's
+    (or a sibling test's) setting is destroyed rather than restored. Record the
+    incoming value here and let monkeypatch put it back after the test, whatever
+    the test's own teardown did (greptile P2, #212).
+    """
+    if "MODEL_PROBE_LEDGER" in _os.environ:
+        monkeypatch.setenv("MODEL_PROBE_LEDGER", _os.environ["MODEL_PROBE_LEDGER"])
+    else:
+        monkeypatch.delenv("MODEL_PROBE_LEDGER", raising=False)
 
 
 def test_healthy_combo_returns_non_retired_when_ledger_retires_it(tmp_path):

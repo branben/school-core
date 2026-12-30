@@ -180,13 +180,18 @@ def _model_gateway_ports() -> set:
     try:
         from urllib.parse import urlparse
 
-        from src.crew.executor import omniroute_base
-        parsed = urlparse(omniroute_base())
-        # `.port` is None unless the URL spells the port out, so fall back to
-        # the scheme default (https://host/v1 -> 443).
-        port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
-        if port:
-            ports.add(port)
+        from src.crew.executor import a2a_base, omniroute_base
+        # BOTH bases are env-overridable now, and the crew falls back to A2A
+        # when the model gateway is unreachable -- so a guard that refuses only
+        # the model port still lets an unpatched test open a real socket to a
+        # REMOTE A2A endpoint (greptile P2, #212).
+        for base in (omniroute_base(), a2a_base()):
+            parsed = urlparse(base)
+            # `.port` is None unless the URL spells the port out, so fall back
+            # to the scheme default (https://host/v1 -> 443).
+            port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
+            if port:
+                ports.add(port)
     except Exception:
         pass
     return ports
