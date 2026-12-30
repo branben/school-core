@@ -199,6 +199,7 @@ def _get_router():
             default_resolver=lambda agent: COMBO_MAP.get(agent),
             file_path=_ROUTER_PATH,
             exploration_rate=float(_os.environ.get("ROUTER_EXPLORATION_RATE", "0.15")),
+            protocol_of=combo_protocol,
         )
     return _ROUTER
 
@@ -306,6 +307,18 @@ def _resolve_api_key() -> str:
 
 
 A2A = "a2a"
+
+
+def combo_protocol(combo: str) -> str:
+    """The protocol class of *combo* (school-core-txcb).
+
+    The router partitions its candidate pool by this so a role is never served
+    a combo of a different protocol. A mismatch is not a model choice -- it is
+    a different call shape: protocol, payload, credential. An ``a2a/`` combo
+    dispatches to the A2A protocol (see ``call_model``); everything
+    else is an OpenAI-compatible chat completion.
+    """
+    return A2A if combo.startswith(f"{A2A}/") else "chat"
 
 
 def _omniroute_call(combo: str, messages: list, timeout: int, tools=None) -> dict:
