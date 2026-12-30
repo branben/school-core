@@ -35,10 +35,24 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Callable, Optional, Tuple
+
+# Allow `python src/tools/gateway_preflight.py ...` to import the package it
+# lives in. The workflow runs this file BY PATH
+# (`.venv/bin/python src/tools/gateway_preflight.py`), and a script run by
+# path gets its OWN directory on sys.path[0] -- `src/tools/` -- not the repo
+# root, so `from src.crew.executor import omniroute_base` could not resolve
+# and the preflight died with ModuleNotFoundError BEFORE it ever probed.
+# Imported as `src.tools.gateway_preflight` the path is already correct, so
+# the bootstrap only fires for the script entry point.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, "") and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 # Default probe target. Mirrors executor.OMNIROUTE_BASE's host:port — the same
 # process serves /v1 and /a2a, so one probe covers both transports.

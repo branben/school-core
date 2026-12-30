@@ -26,7 +26,13 @@ seconds as a loud, alerting failure rather than 30 minutes of silent retrying
 that reports as the ambiguous ``cancelled``.
 """
 
+import json
+import os
+import socket
+import subprocess
+import sys
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -36,6 +42,8 @@ from src.tools.gateway_preflight import (
     check_gateway_with_warmup,
     require_gateway,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestCheckGateway:
@@ -216,3 +224,45 @@ class TestWarmupRetry:
         assert calls == [5, 5], "each probe gets the full short timeout, not the sum"
         assert slept == [0.25], "warmup_sleep must be honoured via the injected fn"
         assert "warmup retry also failed" in detail
+
+
+class TestScriptEntryPoint:
+    """The preflight must survive being run BY FILE PATH.
+
+    The workflow runs ``.venv/bin/python src/tools/gateway_preflight.py``
+    (.github/workflows/school-loop.yml). A script run by path gets its OWN
+    directory on sys.path[0] -- ``src/tools/`` -- not the repo root, so a
+    module-level ``from src.crew.executor import omniroute_base`` raised
+    ModuleNotFoundError and the preflight died BEFORE it ever probed. The
+    execute job then failed with an ImportError instead of the gateway's
+    verdict, so a healthy gateway looked like a broken step.
+    """
+
+    def test_running_by_path_reports_the_gateway_not_an_import_error(self):
+        # Point the probe at a closed local port: the connection is refused
+        # instantly, so the preflight answers "down" without touching the
+        # network and without paying the warmup sleep.
+        with socket.socket() as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            closed_port = probe_sock.getsockname()[1]
+
+        env = dict(os.environ)
+        env["OMNIROUTE_BASE"] = f"http://127.0.0.1:{closed_port}/v1"
+        env.pop("OMNIROUTE_API_KEY", None)
+
+        proc = subprocess.run(
+            [sys.executable, "src/tools/gateway_preflight.py"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert "ModuleNotFoundError" not in proc.stderr, (
+            "running the preflight by path must not raise an import error: "
+            f"{proc.stderr.strip()}"
+        )
+        payload = json.loads(proc.stdout.strip().splitlines()[0])
+        assert payload["healthy"] is False, "the closed port must read as down"
+        assert payload["gateway"].endswith("/models")
