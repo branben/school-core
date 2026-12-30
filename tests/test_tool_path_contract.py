@@ -26,11 +26,36 @@ socket is opened and no credential is spent.
 """
 from __future__ import annotations
 
+import pytest
+
 from src.crew import executor
 from src.tools.omni_relay import OmniRouteTransport
 from src.tools.omni_relay_tools import ToolRegistry
 
 _ROLE = "ROLE: reviewer. Answer with a verdict and file:line."
+
+
+@pytest.fixture
+def pinned_combo(monkeypatch):
+    """Pin the router draw so `call_model` cannot be routed to the a2a combo.
+
+    `executor.select_combo` is an epsilon-greedy bandit whose candidate pool is
+    every value in `COMBO_MAP` -- which includes `a2a/antigravity`. Measured
+    over 3000 draws: 27 return it (~0.9%). `_healthy_combo` filters a2a out of
+    its ALTERNATIVES but passes an a2a INPUT through unchanged, so a draw of
+    `a2a/antigravity` reaches `call_model`'s `combo.startswith("a2a/")` branch
+    and calls `_a2a_call`, which calls `_resolve_api_key()`. On any host with
+    no `OMNIROUTE_API_KEY` (CI, and any clean checkout) that raises
+    `ExecutorError`, so these tests reddened ~1% of runs -- a required check
+    (`pytest (py3.11)`) failed on head `04e85dac` for exactly this.
+
+    These tests exercise the phase/tool path, not routing, so the draw is
+    pinned to a non-a2a combo. This is DEFENCE IN DEPTH, not the root-cause
+    fix: the underlying routing defect -- a chat role can be served by the a2a
+    protocol -- is fixed at the source in PR #214.
+    """
+    monkeypatch.setattr(executor, "select_combo",
+                        lambda *a, **k: "auto/best-free")
 
 
 def _answer(text: str = "done") -> dict:
@@ -131,7 +156,8 @@ def test_tool_path_omits_an_empty_system_prompt(tmp_path):
     assert bodies[0]["messages"] == [{"role": "user", "content": "go"}]
 
 
-def test_call_model_phase_path_forwards_the_system_prompt(monkeypatch):
+def test_call_model_phase_path_forwards_the_system_prompt(monkeypatch,
+                                                          pinned_combo):
     """The executor must hand the tool path what it puts in `messages`.
 
     `system_prompt` already carries the phase prompt (executor.py:565-570
@@ -177,7 +203,8 @@ def test_from_env_treats_a_none_timeout_as_not_supplied(monkeypatch):
     assert t.timeout == 180.0
 
 
-def test_call_model_phase_path_uses_the_default_timeout(monkeypatch, tmp_path):
+def test_call_model_phase_path_uses_the_default_timeout(monkeypatch, tmp_path,
+                                                        pinned_combo):
     """A caller that omits `timeout` must still reach the TOOL path.
 
     The bare `except Exception: t = None` around the construction swallowed the
@@ -207,7 +234,8 @@ def test_call_model_phase_path_uses_the_default_timeout(monkeypatch, tmp_path):
     assert out == "tool-path"
 
 
-def test_call_model_phase_path_keeps_an_explicit_timeout(monkeypatch, tmp_path):
+def test_call_model_phase_path_keeps_an_explicit_timeout(monkeypatch, tmp_path,
+                                                         pinned_combo):
     """Explicit wins over the resolved default, and the default still works."""
     monkeypatch.setenv("OMNIROUTE_API_KEY", "test-key-not-real")
     seen: dict = {}
