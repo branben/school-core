@@ -1,4 +1,4 @@
-"""A role must never be routed to a combo of a different transport.
+"""A role must never be routed to a combo of a different protocol.
 
 Measured 2026-12-30 (school-core-txcb): ``select_combo`` explored from the
 GLOBAL candidate pool, so a role whose COMBO_MAP value is a chat route could be
@@ -59,7 +59,7 @@ def test_chat_role_is_never_routed_to_an_a2a_combo(router, monkeypatch):
     got = executor.select_combo("coder")
 
     assert not got.startswith("a2a/"), (
-        f"a chat role was routed to the a2a transport: {got!r}"
+        f"a chat role was routed to the a2a protocol: {got!r}"
     )
 
 
@@ -71,7 +71,7 @@ def test_a2a_role_is_never_routed_to_a_chat_combo(router, monkeypatch):
     got = executor.select_combo("openhands")
 
     assert got.startswith("a2a/"), (
-        f"an a2a role was routed to a chat transport: {got!r}"
+        f"an a2a role was routed to a chat protocol: {got!r}"
     )
 
 
@@ -89,7 +89,7 @@ def test_every_chat_role_survives_an_exhaustive_draw(router, monkeypatch):
             _force_explore(monkeypatch, lambda seq, i=i: seq[i % len(seq)])
             got = executor.select_combo(role)
             assert not got.startswith("a2a/"), (
-                f"{role} was routed to the a2a transport at draw {i}: {got!r}"
+                f"{role} was routed to the a2a protocol at draw {i}: {got!r}"
             )
 
 
@@ -107,7 +107,7 @@ def test_recording_an_ineligible_combo_cannot_earn_value(router):
 
 def test_router_is_wired_with_a_transport_partition(router):
     """Guard: production wiring must pass the classifier, or the pool is global."""
-    assert executor._get_router().transport_of is not None, (
-        "the executor built a router with no transport partition -- the "
+    assert executor._get_router().protocol_of is not None, (
+        "the executor built a router with no protocol partition -- the "
         "candidate pool is global again (school-core-txcb)"
     )

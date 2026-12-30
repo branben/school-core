@@ -118,7 +118,7 @@ class RouterExperience:
         default_resolver: Callable[[str], Optional[str]],
         file_path: Optional[str] = None,
         exploration_rate: float = 0.15,
-        transport_of: Optional[Callable[[str], str]] = None,
+        protocol_of: Optional[Callable[[str], str]] = None,
     ):
         if not (0.0 <= exploration_rate <= 1.0):
             raise ValueError(f"exploration_rate must be in [0, 1], got {exploration_rate}")
@@ -127,10 +127,10 @@ class RouterExperience:
         self.default_resolver = default_resolver
         self.file_path = file_path
         self.exploration_rate = exploration_rate
-        # Maps a combo to its transport class. When None no partition is
+        # Maps a combo to its protocol class. When None no partition is
         # applied and every candidate is eligible -- the pre-partition
         # behaviour, so existing callers are unchanged.
-        self.transport_of = transport_of
+        self.protocol_of = protocol_of
         # stats[context][combo] = _ComboStat
         self.stats: Dict[str, Dict[str, _ComboStat]] = {}
         self._load()
@@ -235,24 +235,24 @@ class RouterExperience:
 
     # ── Eligibility ─────────────────────────────────────────────────────────
     def eligible_candidates(self, context: str) -> List[str]:
-        """The candidates *context* may be served, partitioned by transport.
+        """The candidates *context* may be served, partitioned by protocol.
 
-        A transport mismatch is not a model choice: it is a different call
-        shape -- protocol, payload, credential. So a combo whose transport
+        A protocol mismatch is not a model choice: it is a different call
+        shape -- protocol, payload, credential. So a combo whose protocol
         differs from the context's own default is never eligible, in EITHER
         direction: an ``a2a/`` combo is not served to a chat role, and a chat
         combo is not served to an a2a role (school-core-txcb).
 
-        With no ``transport_of`` classifier configured every candidate is
+        With no ``protocol_of`` classifier configured every candidate is
         eligible -- the pre-partition behaviour.
         """
-        if self.transport_of is None:
+        if self.protocol_of is None:
             return list(self.candidates)
         default = self.default_resolver(context)
         if default is None:
             return list(self.candidates)
-        wanted = self.transport_of(default)
-        return [c for c in self.candidates if self.transport_of(c) == wanted]
+        wanted = self.protocol_of(default)
+        return [c for c in self.candidates if self.protocol_of(c) == wanted]
 
     # ── Selection ───────────────────────────────────────────────────────────
     def select_combo(
@@ -281,7 +281,7 @@ class RouterExperience:
         if not ctx_stats:
             return self.default_resolver(context)
 
-        # Only combos of this context's own transport may be served.
+        # Only combos of this context's own protocol may be served.
         eligible = self.eligible_candidates(context)
 
         # Explore: random known candidate.
