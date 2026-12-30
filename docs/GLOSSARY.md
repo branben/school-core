@@ -98,7 +98,7 @@ accepted. It used to exist in three places that disagreed by construction.
 
 **Gate** — a script that exits **non-zero** when a rule is broken. A rule
 written in prose is *not* a gate until something checks it. 33 Python scripts
-live in `scripts/` (there are also 13 shell scripts there); 7 of the 33 are wired
+live directly in `scripts/` (there are also 13 shell scripts there); 7 of the 33 are wired
 into a gate, and the other 26 are not.
 
 **Review gate** — the mechanical PR check. It deliberately does not ask a
