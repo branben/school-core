@@ -35,16 +35,52 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Callable, Optional, Tuple
+
+# Allow `python src/tools/gateway_preflight.py ...` to import the package it
+# lives in. The workflow runs this file BY PATH
+# (`.venv/bin/python src/tools/gateway_preflight.py`), and a script run by
+# path gets its OWN directory on sys.path[0] -- `src/tools/` -- not the repo
+# root, so `from src.crew.executor import omniroute_base` could not resolve
+# and the preflight died with ModuleNotFoundError BEFORE it ever probed.
+# Imported as `src.tools.gateway_preflight` the path is already correct, so
+# the bootstrap only fires for the script entry point.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, "") and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 # Default probe target. Mirrors executor.OMNIROUTE_BASE's host:port — the same
 # process serves /v1 and /a2a, so one probe covers both transports.
-DEFAULT_GATEWAY_URL = os.environ.get(
-    "OMNIROUTE_BASE_URL", "http://localhost:20128/v1"
-).rstrip("/") + "/models"
+def default_gateway_url() -> str:
+    """The endpoint the preflight probes.
+
+    It MUST be the same base the crew calls, or the preflight reports a
+    healthy gateway while every real call goes somewhere else - a false
+    green. So it is derived from the CREW'S OWN resolver
+    (``executor.omniroute_base()``) rather than from a second reading of the
+    environment: a second reader is how the preflight, the crew and the test
+    guard drift onto different hosts.
+
+    ``OMNIROUTE_BASE`` is the crew's variable and the only one it honours.
+    ``OMNIROUTE_BASE_URL`` is a legacy spelling the crew NEVER reads, so
+    honouring it HERE would probe a gateway the crew does not call - the
+    false green this module exists to prevent.
+    """
+    # Imported lazily, like `omni_relay._gateway_base_from_env`: the crew
+    # imports the tools, so a module-level import here would be a cycle.
+    from src.crew.executor import omniroute_base
+
+    return omniroute_base() + "/models"
+
+
+# Kept for backwards compatibility. Call ``default_gateway_url()`` so the
+# value follows the environment at CALL time, not import time.
+DEFAULT_GATEWAY_URL = default_gateway_url()
 
 # Deliberately short. A preflight is allowed to be wrong-but-fast; a hung
 # preflight is strictly worse than no preflight.
@@ -166,7 +202,7 @@ def check_gateway(
     another failure mode to handle at the call site. ``detail`` is short and
     log-ready.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail, _ = _probe_outcome(target, timeout)
     return healthy, detail
 
@@ -197,7 +233,7 @@ def check_gateway_with_warmup(
     Each probe gets the full short ``timeout`` independently; the budget is never
     summed into one long hang.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail, retryable = _probe_outcome(target, timeout)
     if healthy or not retryable:
         return healthy, detail
@@ -218,7 +254,7 @@ def require_gateway(
     The message names the target and the reason so a CI log line is actionable
     without opening the source.
     """
-    target = url or DEFAULT_GATEWAY_URL
+    target = url or default_gateway_url()
     healthy, detail = check_gateway(url=target, timeout=timeout)
     if not healthy:
         raise GatewayDown(
@@ -238,7 +274,7 @@ def main() -> int:
     exactly where a cold gateway must not be mistaken for a dead one.
     """
     healthy, detail = check_gateway_with_warmup()
-    payload = {"gateway": DEFAULT_GATEWAY_URL, "healthy": healthy, "detail": detail}
+    payload = {"gateway": default_gateway_url(), "healthy": healthy, "detail": detail}
     print(json.dumps(payload))
     if not healthy:
         print(
