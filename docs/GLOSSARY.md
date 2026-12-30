@@ -9,7 +9,8 @@ This file names each term once, says what it means **here** (not in general),
 and points at the file where it lives. Read the meaning, not the word.
 
 Every citation below is a `file:line` pointer verified against `origin/main`
-(commit `f550275`).
+(commit `9e2b4ccc`). Line numbers drift with every change to the file they
+point at — if a pointer looks wrong, search for the SYMBOL it names.
 
 ---
 
