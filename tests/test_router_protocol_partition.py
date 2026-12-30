@@ -4,7 +4,7 @@ Measured 2026-12-30 (school-core-txcb): ``select_combo`` explored from the
 GLOBAL candidate pool, so a role whose COMBO_MAP value is a chat route could be
 handed ``a2a/antigravity`` -- 27/3000 draws (~0.9%).
 
-That combo does not select a *model*; it selects the A2A protocol transport
+That combo does not select a *model*; it selects the A2A protocol
 (``executor.call_model`` branches on ``combo.startswith("a2a/")``), which is a
 different call shape: JSON-RPC ``message/send`` returning task artifacts, not a
 chat completion. A mismatch therefore fails for reasons that have nothing to do
@@ -94,7 +94,7 @@ def test_every_chat_role_survives_an_exhaustive_draw(router, monkeypatch):
 
 
 def test_recording_an_ineligible_combo_cannot_earn_value(router):
-    """A combo of the wrong transport must not accumulate value for a context."""
+    """A combo of the wrong protocol must not accumulate value for a context."""
     r = executor._get_router()
     r.record_outcome("coder", "a2a/antigravity", success=True, quality=1.0)
 
@@ -105,7 +105,7 @@ def test_recording_an_ineligible_combo_cannot_earn_value(router):
     )
 
 
-def test_router_is_wired_with_a_transport_partition(router):
+def test_router_is_wired_with_a_protocol_partition(router):
     """Guard: production wiring must pass the classifier, or the pool is global."""
     assert executor._get_router().protocol_of is not None, (
         "the executor built a router with no protocol partition -- the "

@@ -195,7 +195,7 @@ class RouterExperience:
             # Unknown combo — ignore so stats stay aligned with candidates.
             return
         if combo not in self.eligible_candidates(context):
-            # Transport mismatch for this context — recording it would let an
+            # Protocol mismatch for this context — recording it would let an
             # ineligible combo accumulate value it can never be served for
             # (school-core-txcb).
             return
