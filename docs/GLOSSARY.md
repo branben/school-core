@@ -101,6 +101,7 @@ accepted. It used to exist in three places that disagreed by construction.
 written in prose is *not* a gate until something checks it. 33 Python scripts
 live directly in `scripts/` (there are also 13 shell scripts there); 7 of the 33 are wired
 into a gate, and the other 26 are not.
+`tests/test_enforcement_is_wired.py:14`.
 
 **Review gate** — the mechanical PR check. It deliberately does not ask a
 model "does this look good?", because an opinion is not a merge criterion.
