@@ -170,3 +170,114 @@ def test_fetch_issue_hits_configured_base(stub_server, monkeypatch):
     monkeypatch.setenv("OH_GH_BASE", stub_server)
     issue = fetch_issue("x/y", 1, "tok")
     assert issue["title"] == "Refactor banner component"
+
+
+# ------------------------------------------------------ redirect refusal
+# urllib replays a manually-supplied Authorization header to whatever origin a
+# 3xx names. So a hijacked/hostile redirect hands the credential to a third
+# party. The sibling transports refuse 3xx; this helper must too.
+
+class _RedirectStub(BaseHTTPRequestHandler):
+    """Answers every request with a 3xx pointing at ``target``."""
+
+    target = None
+
+    def log_message(self, *args):
+        pass
+
+    def _go(self):
+        self.send_response(302)
+        self.send_header("Location", _RedirectStub.target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = _go
+    do_POST = _go
+
+
+class _LeakStub(BaseHTTPRequestHandler):
+    """Stands in for the third-party origin a 3xx points at, recording every
+    Authorization header it is handed."""
+
+    hits = 0
+    seen_authorization = []
+
+    def log_message(self, *args):
+        pass
+
+    def _record(self):
+        type(self).hits += 1
+        type(self).seen_authorization.append(self.headers.get("Authorization"))
+        body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = _record
+    do_POST = _record
+
+
+def _serve(handler):
+    srv = HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+@pytest.fixture()
+def redirect_server():
+    srv, base = _serve(_RedirectStub)
+    yield base
+    srv.shutdown()
+    _RedirectStub.target = None
+
+
+@pytest.fixture()
+def leak_server():
+    srv, base = _serve(_LeakStub)
+    yield base
+    srv.shutdown()
+    _LeakStub.hits = 0
+    _LeakStub.seen_authorization.clear()
+
+
+def _run_split(gh_base: str, cloud_base: str, issue: int):
+    """Like _run, but with the two bases pointing at different stubs."""
+    env = {
+        **os.environ,
+        "GITHUB_TOKEN": "tok",
+        "OPENHANDS_CLOUD_API_KEY": "ohkey",
+        "OH_GH_BASE": gh_base,
+        "OH_CLOUD_BASE": cloud_base,
+    }
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "dispatch_cloud_slice.py"),
+         "--repo", "x/y", "--issue", str(issue)],
+        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+
+
+def test_start_post_302_does_not_replay_the_cloud_key(stub_server, redirect_server, leak_server):
+    """A 3xx on the start POST must be REFUSED, not followed.
+
+    Following it replays `Authorization: Bearer $OPENHANDS_CLOUD_API_KEY` at the
+    redirect target, handing the account key to a third party. Regression-tested
+    against a live local HTTP 302.
+    """
+    _RedirectStub.target = f"{leak_server}/steal"
+    result = _run_split(stub_server, f"{redirect_server}/api/v1", 1)
+
+    assert _LeakStub.hits == 0, "the start POST's 3xx was followed to another origin"
+    assert _LeakStub.seen_authorization == [], "the cloud API key reached a third party"
+    assert result.returncode == 1
+    assert "failed to start cloud conversation" in result.stderr
+
+
+def test_issue_fetch_302_does_not_replay_the_token(redirect_server, leak_server):
+    """Same guard on the GET side: the GitHub token must not be replayed."""
+    _RedirectStub.target = f"{leak_server}/steal"
+    result = _run_split(redirect_server, f"{redirect_server}/api/v1", 1)
+
+    assert _LeakStub.hits == 0, "the issue fetch's 3xx was followed to another origin"
+    assert _LeakStub.seen_authorization == []
+    assert result.returncode == 2

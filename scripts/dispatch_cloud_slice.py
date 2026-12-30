@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -33,6 +34,24 @@ APPROVAL_LABEL = "human-approve"
 ENVELOPE_APPROVE = "cloud-auto-apply"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse any 3xx instead of following it.
+
+    ``urlopen`` replays the manually-supplied ``Authorization`` header at
+    whatever origin a redirect names, so following one hands the credential --
+    the cloud API key, or the GitHub token -- to a third party. The sibling
+    transports (``smol_cloud_runner``, ``openhands_cloud``, ``paperclip_status``)
+    refuse redirects for the same reason.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+# One opener for every call, so no call site can silently forget the guard.
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
 def _base(name: str, default: str) -> str:
     """Resolve a test-overridable base URL at call time (env may be set after import)."""
     return os.environ.get(name, default)
@@ -41,13 +60,13 @@ def _base(name: str, default: str) -> str:
 def _post(url: str, payload: dict, headers: dict, timeout: int = 60):
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json", **headers}, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _OPENER.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
 
 
 def _get(url: str, headers: dict, timeout: int = 60):
     req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _OPENER.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
 
 
