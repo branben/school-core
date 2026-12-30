@@ -24,6 +24,7 @@ Written RED before implementation.
 
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -163,6 +164,16 @@ def test_search_pattern_is_treated_as_a_literal_not_a_regex(root):
 
 
 def test_there_is_no_write_or_exec_tool_to_call(root):
+    """Only the MISSING-ARGUMENT path, deliberately: see the note below.
+
+    This passes for a weaker reason than its name suggests -- `apply_patch` is
+    called with `{}`, so it raises on the absent `patch` argument before any
+    authorization runs. A real diff WAS accepted and applied by a read-only
+    registry until `ToolRegistry.call` began enforcing `read_only`
+    (school-core-bzr3); `test_a_read_only_registry_refuses_a_well_formed_patch`
+    is the guard that covers that. Kept because "no such tool name exists" is
+    still worth pinning.
+    """
     reg = ToolRegistry(root=root)
     for name in ("write_file", "edit_file", "run", "shell", "exec",
                  "delete_file", "apply_patch"):
@@ -237,3 +248,79 @@ def test_a_refused_tool_call_returns_an_error_result_not_a_crash(root):
     }])
     assert results[0]["tool_call_id"] == "call_9"
     assert "error" in results[0]["content"].lower()
+
+
+# --- read-only gates DISPATCH, not just advertisement ----------------------
+
+
+def _git_repo(tmp_path):
+    """A real repo, so `git apply` has somewhere to work."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config",
+                    "user.email", "t@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config",
+                    "user.name", "t"], check=True)
+    return tmp_path
+
+
+def _mutation_patch(root, target, new_text="MUTATED\n"):
+    """A real unified diff that rewrites `target`, produced by git itself."""
+    original = target.read_text(encoding="utf-8")
+    target.write_text(new_text, encoding="utf-8")
+    diff = subprocess.run(["git", "-C", str(root), "diff"],
+                          capture_output=True, text=True, check=True).stdout
+    target.write_text(original, encoding="utf-8")
+    assert diff.strip(), "git produced no diff to serve"
+    return diff
+
+
+def test_a_read_only_registry_refuses_a_well_formed_patch(tmp_path):
+    """`read_only` must gate DISPATCH, not only advertisement.
+
+    The guard above calls `call("apply_patch", {})` with NO `patch` argument, so
+    it raises on the missing argument and passes whether or not a read-only
+    check exists. Served a real diff through `turn()` -- the path the executor's
+    `_Filtered.turn` uses -- the tool ran and mutated the repository, so a
+    read-only phase (`prime`/`plan`/`review`) could write (school-core-bzr3).
+    """
+    root = _git_repo(tmp_path)
+    target = root / "victim.txt"
+    target.write_text("ORIGINAL\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "victim.txt"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "init"], check=True)
+    patch = _mutation_patch(root, target)
+
+    reg = ToolRegistry(root=root, read_only=True)
+    assert "apply_patch" not in reg.names
+
+    results = reg.turn([{
+        "id": "call_1",
+        "function": {"name": "apply_patch",
+                     "arguments": json.dumps({"patch": patch})},
+    }])
+
+    assert "error" in results[0]["content"].lower(), results[0]["content"]
+    assert target.read_text(encoding="utf-8") == "ORIGINAL\n", (
+        "a read-only registry wrote the repository")
+
+
+def test_a_writable_registry_still_applies_the_same_patch(tmp_path):
+    """`implement` keeps its write capability: this is a phase gate."""
+    root = _git_repo(tmp_path)
+    target = root / "victim.txt"
+    target.write_text("ORIGINAL\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "victim.txt"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "init"], check=True)
+    patch = _mutation_patch(root, target)
+
+    reg = ToolRegistry(root=root, read_only=False)
+    assert "apply_patch" in reg.names
+
+    results = reg.turn([{
+        "id": "call_2",
+        "function": {"name": "apply_patch",
+                     "arguments": json.dumps({"patch": patch})},
+    }])
+
+    assert '"success": true' in results[0]["content"], results[0]["content"]
+    assert target.read_text(encoding="utf-8") == "MUTATED\n"

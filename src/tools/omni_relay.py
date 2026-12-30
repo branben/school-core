@@ -47,6 +47,7 @@ from src.tools.omni_relay_tools import (  # noqa: E402
     build_tool_request,
     TOOL_DEFINITIONS,
 )
+from src.crew.tool_metrics import ToolCallMetrics  # noqa: E402
 
 __all__ = [
     "OmniRouteTransport",
@@ -289,6 +290,55 @@ def _is_tool_error(content: str) -> bool:
     return False
 
 
+def _gateway_base_from_env() -> str:
+    """The transport's `base_url` for the configured gateway.
+
+    `OMNIROUTE_BASE` is the CREW's variable and it carries an OpenAI-style
+    `/v1` suffix (`src/crew/executor.py:15`), because `_omniroute_call` posts
+    to `f"{omniroute_base()}/chat/completions"`. THIS transport posts to
+    `f"{base_url}/v1/chat/completions"`, so the suffix is stripped exactly
+    once -- otherwise the path becomes `/v1/v1/chat/completions`.
+
+    Resolved through the crew's own resolver instead of re-reading the env var
+    here: a second reader is how the preflight, the crew and the test guard
+    drift onto different hosts (`tests/test_gateway_base_override.py`).
+    """
+    from src.crew.executor import omniroute_base
+    base = omniroute_base()
+    return base[:-3] if base.endswith("/v1") else base
+
+
+#: The per-phase tool-turn cap this build ships. 8 was measured too small for
+#: real work (school-core-8mar); 24 gives a phase room to finish.
+DEFAULT_MAX_TOOL_TURNS = 24
+
+#: The environment variable that retunes that cap without a code change.
+MAX_TOOL_TURNS_ENV = "OMNIROUTE_MAX_TOOL_TURNS"
+
+
+def resolve_max_tool_turns() -> int:
+    """The per-phase tool-turn cap, read from the environment at CALL time.
+
+    `OMNIROUTE_MAX_TOOL_TURNS` makes the cap a KNOB instead of a constant: the
+    8 -> 24 raise is unmeasured, so the next live run has to be able to try a
+    different value without a code change and a fresh review.
+
+    The environment only supplies the DEFAULT -- a caller that passes its own
+    cap keeps it, so a hermetic test that pins its cap is not moved by an
+    operator's environment. An unusable value falls back to the default rather
+    than raising: a typo must not crash a crew mid-run.
+    """
+    raw = os.environ.get(MAX_TOOL_TURNS_ENV, "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value >= 1:
+            return value
+    return DEFAULT_MAX_TOOL_TURNS
+
+
 class OmniRouteTransport:
     """A `RelayTransport` that calls one pinned OmniRoute endpoint.
 
@@ -304,7 +354,7 @@ class OmniRouteTransport:
         base_url: str = "http://localhost:20128",
         timeout: float = 180.0,
         max_tokens: int = 4000,
-        max_tool_turns: int = 8,
+        max_tool_turns: int = DEFAULT_MAX_TOOL_TURNS,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
@@ -317,6 +367,26 @@ class OmniRouteTransport:
         self.max_tokens = int(max_tokens)
         #: Upper bound on tool round-trips per completion. A model that never
         #: emits a final answer must exhaust this and raise, not spin.
+        #: 8 was measured too small for real work (school-core-8mar). A live
+        #: golden-path run spent 16 tool calls across those 8 turns on the
+        #: `prime` phase and 14 on `validate`, still needed tools on the last
+        #: turn, and hard-raised "tool loop exceeded 8 turns without a final
+        #: answer". The forced-text-only turn cannot rescue a phase that is
+        #: still mid-work on turn 8 — it only converts a model that has
+        #: stopped asking for tools. 24 gives a real phase room to finish.
+        #:
+        #: The cap is a KNOB, not a constant: `OMNIROUTE_MAX_TOOL_TURNS`
+        #: retunes it, because the headroom above 8 has never been spent --
+        #: the run that would have exercised 24 turns trips the
+        #: repeated-failure guard first.
+        #:
+        #: The knob is read at the COMPOSITION BOUNDARY (`from_env`), NOT
+        #: here. Reading it here moved EVERY transport whose caller did not
+        #: pin a cap, including the offline suite, where
+        #: `OMNIROUTE_MAX_TOOL_TURNS=1` shortened a two-turn hermetic tool
+        #: loop until it raised (greptile P2, #212). A directly-constructed
+        #: transport is explicit code and must be reproducible -- no ambient
+        #: variable should be able to change what an offline test exercises.
         self.max_tool_turns = max(1, int(max_tool_turns))
         #: Both are recorded on every call so a substituted model is visible
         #: in evidence rather than hidden behind a friendly route name.
@@ -326,6 +396,11 @@ class OmniRouteTransport:
         #: Tool usage tracking for the last complete_with_tools call.
         self.last_tool_calls_made: int = 0
         self.last_read_tools_used: bool = False
+        #: True when the last call's answer came from the forced-text turn
+        #: (the tool budget was spent and the model was asked to answer with
+        #: no tools advertised). A rescued answer is still an answer, but it
+        #: is not the same as an earned one (school-core-smt3).
+        self.last_budget_fallback: bool = False
 
     def __repr__(self) -> str:
         return (
@@ -463,6 +538,8 @@ class OmniRouteTransport:
 
     def complete_with_tools(
         self, prompt: str, tools: Any, *, max_turns: int | None = None,
+        metrics: ToolCallMetrics | None = None,
+        system_prompt: str | None = None,
     ) -> bytes:
         """Run a bounded tool loop on this transport and return the answer.
 
@@ -498,27 +575,62 @@ class OmniRouteTransport:
             raise TransportError("max_turns must be at least 1")
 
         schemas = tools.definitions()
-        messages: list[dict[str, Any]] = [
-            {"role": "user", "content": prompt}]
+        messages: list[dict[str, Any]] = []
+        if isinstance(system_prompt, str) and system_prompt.strip():
+            # The caller's role instructions have to reach the model on THIS
+            # path too. The executor holds them in `system_prompt` and puts
+            # them in `messages` on the tool-less path; sending only the prompt
+            # here silently dropped them, so an ordinary student call lost its
+            # role and its output requirements (greptile P1, #212).
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
 
-        # Reset tool usage tracking for this call.
+        # Reset tool usage tracking for this call. These two fields stay for the
+        # `evidence` snapshot, but they are shared by every call on this
+        # transport - a reader that needs ITS OWN call's numbers reads
+        # `metrics` instead (school-core-fosu).
         self.last_tool_calls_made = 0
         self.last_read_tools_used = False
+        self.last_budget_fallback = False
+        if metrics is not None:
+            # Claim the sink on ENTRY, not on exit. A call that raises has still
+            # made the tool calls it made, and its caller must be able to read
+            # them (school-core-as12 / school-core-pffo).
+            metrics.recorded = True
+            metrics.tool_calls = 0
+            metrics.read_tools_used = False
+            metrics.budget_fallback = False
+            # The model is pinned on this transport, so it is known on ENTRY:
+            # a failed phase can name the model that failed (school-core-smt3).
+            metrics.model_used = self.model
         # Track tool call history for repeated-failure detection.
         _call_history: dict[str, int] = {}  # "name:args" -> count
         _call_results: dict[str, str] = {}  # "name:args" -> last result
 
-        for _turn in range(limit):
+        # The tool budget is `limit` turns. ONE more request is allowed after
+        # it, and that request advertises NO tools: the model is asked to
+        # answer in plain text instead of asking for another tool. A model
+        # that never emits a final text turn used to make us throw away
+        # `limit` turns of real work and record the phase as failed; now the
+        # same work is asked for as a summary. If it asks for tools anyway,
+        # the loop still fails closed with the message it always produced
+        # (school-core-smt3).
+        for _turn in range(limit + 1):
+            last_budget_turn = _turn >= limit
             body = build_tool_request(
                 operation="complete",
                 prompt=prompt,
                 model=self.model,          # pinned, never caller-supplied
                 max_tokens=self.max_tokens,
-                tools=schemas,
+                tools=None if last_budget_turn else schemas,
                 messages=messages,
             )
             parsed = self._exchange(body)
             choice = _first_choice(parsed)
+            if metrics is not None:
+                # Whatever happens next, the sink holds the usage of the LAST
+                # exchange that really happened (school-core-smt3).
+                metrics.usage = parsed.get("usage")
 
             finish = choice.get("finish_reason")
             if finish == "length":
@@ -537,19 +649,41 @@ class OmniRouteTransport:
                     raise TransportError("upstream returned no content")
                 self.returned_model = parsed.get("model")
                 self.last_usage = parsed.get("usage")
+                if last_budget_turn:
+                    # This answer came from the FORCED-TEXT turn: the tool
+                    # budget was spent and the model was asked to answer with
+                    # no tools advertised. It is a real answer, but it was
+                    # RESCUED rather than earned - and two independent
+                    # reviewers flagged that reporting it as a plain success
+                    # hides the failure underneath (school-core-smt3).
+                    self.last_budget_fallback = True
+                    if metrics is not None:
+                        metrics.budget_fallback = True
                 return content.encode("utf-8")
 
             calls = message.get("tool_calls")
             if not isinstance(calls, list) or not calls:
                 raise TransportError(
                     "upstream asked for tools but sent none")
-            # Track tool usage for enforcement and metrics.
+            if last_budget_turn:
+                # The tools were withdrawn on this turn and the model asked for
+                # them anyway. Fail closed, with the message this loop has
+                # always produced for an exhausted budget.
+                raise TransportError(
+                    f"tool loop exceeded {limit} turns without a final answer")
+            # Track tool usage for enforcement and metrics. The per-call sink is
+            # incremented HERE, so two calls on one transport instance cannot
+            # read each other's counts (school-core-fosu).
             self.last_tool_calls_made += len(calls)
+            if metrics is not None:
+                metrics.tool_calls += len(calls)
             for c in calls:
                 fn = c.get("function", {}) if isinstance(c, dict) else {}
                 name = fn.get("name", "") if isinstance(fn, dict) else ""
                 if name in ("read_file", "search", "list_dir"):
                     self.last_read_tools_used = True
+                    if metrics is not None:
+                        metrics.read_tools_used = True
             # The assistant turn that made the calls is part of the
             # conversation. Dropping it leaves the upstream looking at a
             # tool result answering a call it never made.
@@ -595,6 +729,50 @@ class OmniRouteTransport:
         raise TransportError(
             f"tool loop exceeded {limit} turns without a final answer")
 
+    @classmethod
+    def from_env(cls, **over: Any) -> "OmniRouteTransport":
+        """Build a transport using `OMNIROUTE_API_KEY` from the environment.
+
+        The key is read here and nowhere else, so it never has to be threaded
+        through a config file, a command line, or a payload.
+
+        This is a CLASSMETHOD, and that is load-bearing: executor.call_model
+        constructs its fallback transport with `OmniRouteTransport.from_env()`
+        (src/crew/executor.py:541). While this was only a module-level function
+        that attribute did not exist, the call raised `AttributeError`, and the
+        surrounding bare `except Exception` swallowed it - so the "or can be
+        constructed" branch was DEAD and every such phase silently fell through
+        to the tool-less `_omniroute_call` path instead of being served tools.
+        """
+        key = os.environ.get("OMNIROUTE_API_KEY", "")
+        if not key:
+            raise TransportError("OMNIROUTE_API_KEY is not set")
+        if "base_url" not in over:
+            # Same env var, same host as the crew's own request path. Without
+            # this the tool path posted to the transport default
+            # (`http://localhost:20128`) while `_omniroute_call` posted to
+            # `omniroute_base()` -- so with OMNIROUTE_BASE set to a remote or
+            # tunnelled gateway the two paths hit different hosts, and a crew
+            # with no local gateway failed outright (greptile P1, #212).
+            over["base_url"] = _gateway_base_from_env()
+        if over.get("timeout") is None:
+            # `executor.call_model` forwards ITS OWN `timeout`, whose default is
+            # `None` (`src/crew/executor.py:524`). Passed through, `__init__`'s
+            # `float(timeout)` raised TypeError, the executor's bare
+            # `except Exception: t = None` swallowed it, and EVERY phase call
+            # that did not name a timeout silently fell through to the
+            # tool-less `_omniroute_call` -- so the tool path this PR exists to
+            # deliver was dead for the common caller (school-core-jqaf). A
+            # `None` timeout means "no override", exactly like the two knobs
+            # below; a real value still wins.
+            over.pop("timeout", None)
+        if "max_tool_turns" not in over:
+            # The cap knob is read HERE, where configuration is composed --
+            # see `__init__` for why it is not read at every construction
+            # site. An explicit argument still wins.
+            over["max_tool_turns"] = resolve_max_tool_turns()
+        return cls(api_key=key, **over)
+
 
 # The read-only tool registry lives in `omni_relay_tools` (it is the largest
 # part of this capability and reads better on its own). It is imported at the
@@ -603,12 +781,10 @@ class OmniRouteTransport:
 
 
 def from_env(**over: Any) -> OmniRouteTransport:
-    """Build a transport using `OMNIROUTE_API_KEY` from the environment.
+    """Module-level alias for `OmniRouteTransport.from_env`.
 
-    The key is read here and nowhere else, so it never has to be threaded
-    through a config file, a command line, or a payload.
+    Kept because callers import the name directly
+    (`tests/test_omni_relay_live.py`). The implementation and its rationale live
+    on the classmethod, so there is one behaviour, not two.
     """
-    key = os.environ.get("OMNIROUTE_API_KEY", "")
-    if not key:
-        raise TransportError("OMNIROUTE_API_KEY is not set")
-    return OmniRouteTransport(api_key=key, **over)
+    return OmniRouteTransport.from_env(**over)
