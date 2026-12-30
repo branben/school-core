@@ -56,6 +56,32 @@ _EXT_TO_LANG = {
 }
 
 
+#: Readable paths for the verify gate's confined sandbox.
+#:
+#: Each entry is granted as `(subpath ...)`. A subtree grant does NOT grant
+#: its PARENT directory entry, and toolchains resolve their own paths by
+#: stat'ing the parent first: node lstat()s the parent of the nix store
+#: path and dies with "EPERM: operation not permitted, lstat '/nix'".
+#: That killed every `pnpm lint` / `pnpm test` verify command with a
+#: CRITICAL verify_failed finding, so no PR could ever be accepted.
+#:
+#: `/nix` is deliberately NOT listed here. A `(subpath "/nix")` entry is a
+#: `file-read*` grant, so it permits readdir AND read of everything beneath
+#: it - including `/nix/var`, which holds the nix daemon's state (profiles,
+#: gcroots, the store database). Candidate-declared verify commands must not
+#: be able to read that. The parent ENTRY the resolver needs is granted by
+#: `write_sandbox_profile`'s ancestor handling (`file-read-metadata` per
+#: ancestor), so the read surface stops at the toolchain: `/nix/store`.
+VERIFY_READABLE_PATHS = [
+    Path("/nix/store"),
+    Path("/System"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/dev"),
+]
+
+
 def _language_for_path(path: str) -> Optional[str]:
     """Map a single file path to its language tag, or None if unrecognised."""
     lowered = path.strip().lower()
@@ -411,10 +437,7 @@ def run_verify_gate(
             writable_paths=[scratch],
             allow_network=False,
             confine_reads=True,
-            readable_paths=[
-                Path("/nix/store"), Path("/System"), Path("/usr"),
-                Path("/bin"), Path("/sbin"), Path("/dev"),
-            ],
+            readable_paths=list(VERIFY_READABLE_PATHS),
         )
         copied_bytes = 0
 
