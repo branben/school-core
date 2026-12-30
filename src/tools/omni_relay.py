@@ -354,7 +354,7 @@ class OmniRouteTransport:
         base_url: str = "http://localhost:20128",
         timeout: float = 180.0,
         max_tokens: int = 4000,
-        max_tool_turns: int | None = None,
+        max_tool_turns: int = DEFAULT_MAX_TOOL_TURNS,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
@@ -376,16 +376,18 @@ class OmniRouteTransport:
         #: stopped asking for tools. 24 gives a real phase room to finish.
         #:
         #: The cap is a KNOB, not a constant: `OMNIROUTE_MAX_TOOL_TURNS`
-        #: retunes it at call time, because the headroom above 8 has never
-        #: been spent -- the run that would have exercised 24 turns trips the
-        #: repeated-failure guard first. An explicit argument still wins, so
-        #: a hermetic test that pins its own cap is not moved by an
-        #: operator's environment.
-        self.max_tool_turns = max(
-            1,
-            int(resolve_max_tool_turns() if max_tool_turns is None
-                else max_tool_turns),
-        )
+        #: retunes it, because the headroom above 8 has never been spent --
+        #: the run that would have exercised 24 turns trips the
+        #: repeated-failure guard first.
+        #:
+        #: The knob is read at the COMPOSITION BOUNDARY (`from_env`), NOT
+        #: here. Reading it here moved EVERY transport whose caller did not
+        #: pin a cap, including the offline suite, where
+        #: `OMNIROUTE_MAX_TOOL_TURNS=1` shortened a two-turn hermetic tool
+        #: loop until it raised (greptile P2, #212). A directly-constructed
+        #: transport is explicit code and must be reproducible -- no ambient
+        #: variable should be able to change what an offline test exercises.
+        self.max_tool_turns = max(1, int(max_tool_turns))
         #: Both are recorded on every call so a substituted model is visible
         #: in evidence rather than hidden behind a friendly route name.
         self.requested_model = model
@@ -753,6 +755,11 @@ class OmniRouteTransport:
             # tunnelled gateway the two paths hit different hosts, and a crew
             # with no local gateway failed outright (greptile P1, #212).
             over["base_url"] = _gateway_base_from_env()
+        if "max_tool_turns" not in over:
+            # The cap knob is read HERE, where configuration is composed --
+            # see `__init__` for why it is not read at every construction
+            # site. An explicit argument still wins.
+            over["max_tool_turns"] = resolve_max_tool_turns()
         return cls(api_key=key, **over)
 
 
