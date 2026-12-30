@@ -118,6 +118,7 @@ class RouterExperience:
         default_resolver: Callable[[str], Optional[str]],
         file_path: Optional[str] = None,
         exploration_rate: float = 0.15,
+        transport_of: Optional[Callable[[str], str]] = None,
     ):
         if not (0.0 <= exploration_rate <= 1.0):
             raise ValueError(f"exploration_rate must be in [0, 1], got {exploration_rate}")
@@ -126,6 +127,10 @@ class RouterExperience:
         self.default_resolver = default_resolver
         self.file_path = file_path
         self.exploration_rate = exploration_rate
+        # Maps a combo to its transport class. When None no partition is
+        # applied and every candidate is eligible -- the pre-partition
+        # behaviour, so existing callers are unchanged.
+        self.transport_of = transport_of
         # stats[context][combo] = _ComboStat
         self.stats: Dict[str, Dict[str, _ComboStat]] = {}
         self._load()
@@ -189,6 +194,11 @@ class RouterExperience:
         if combo not in self._candidate_set:
             # Unknown combo — ignore so stats stay aligned with candidates.
             return
+        if combo not in self.eligible_candidates(context):
+            # Transport mismatch for this context — recording it would let an
+            # ineligible combo accumulate value it can never be served for
+            # (school-core-txcb).
+            return
         quality = max(0.0, min(1.0, float(quality)))
         key = self._context_key(context, tool_augmented)
         ctx_stats = self.stats.setdefault(key, {})
@@ -223,6 +233,27 @@ class RouterExperience:
         self._save()
         return len(to_remove)
 
+    # ── Eligibility ─────────────────────────────────────────────────────────
+    def eligible_candidates(self, context: str) -> List[str]:
+        """The candidates *context* may be served, partitioned by transport.
+
+        A transport mismatch is not a model choice: it is a different call
+        shape -- protocol, payload, credential. So a combo whose transport
+        differs from the context's own default is never eligible, in EITHER
+        direction: an ``a2a/`` combo is not served to a chat role, and a chat
+        combo is not served to an a2a role (school-core-txcb).
+
+        With no ``transport_of`` classifier configured every candidate is
+        eligible -- the pre-partition behaviour.
+        """
+        if self.transport_of is None:
+            return list(self.candidates)
+        default = self.default_resolver(context)
+        if default is None:
+            return list(self.candidates)
+        wanted = self.transport_of(default)
+        return [c for c in self.candidates if self.transport_of(c) == wanted]
+
     # ── Selection ───────────────────────────────────────────────────────────
     def select_combo(
         self,
@@ -250,16 +281,19 @@ class RouterExperience:
         if not ctx_stats:
             return self.default_resolver(context)
 
+        # Only combos of this context's own transport may be served.
+        eligible = self.eligible_candidates(context)
+
         # Explore: random known candidate.
         if rng.random() < self.exploration_rate:
-            return rng.choice(self.candidates)
+            return rng.choice(eligible)
 
         # Exploit: choose the candidate with the highest empirical value,
         # tie-broken by trial count (prefer more-sampled) then candidate order.
         best_combo: Optional[str] = None
         best_value = -math.inf
         best_trials = -1
-        for combo in self.candidates:
+        for combo in eligible:
             stat = ctx_stats.get(combo)
             if stat is None or stat.trials == 0:
                 continue
