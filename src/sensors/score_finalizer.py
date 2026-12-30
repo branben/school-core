@@ -13,6 +13,18 @@ from typing import Callable, Optional
 from src.sensors.activity_log import get_log
 from src.tools.engram_adapter import delete_observation, engram_available, save_trajectory as engram_save
 from src.core.scoring import EFCScorer, GATES, ScoreStore
+from src.crew.executor import COMBO_MAP
+
+
+def _is_routable_agent(agent: str) -> bool:
+    """True for agents ``call_model`` can execute.
+
+    An escalation backend that is not a routable agent (e.g. ``openhands-cloud``)
+    must never receive a persisted score: ``route_task`` considers any scored
+    agent, so a score under such a name could route a later task to an agent
+    that cannot execute it.
+    """
+    return agent in COMBO_MAP or (isinstance(agent, str) and agent.startswith("lora-"))
 
 
 def finalize_score(
@@ -47,7 +59,13 @@ def finalize_score(
     effective_score = efc.composite
 
     old = store.get_score(agent, domain)
-    new = store.update_score(agent, domain, effective_score)
+    if result.get("escalation") and not _is_routable_agent(agent):
+        # Never score an escalation backend that has no routable combo (e.g.
+        # openhands-cloud): a score here would let route_task route a later task
+        # to an agent call_model cannot execute.
+        new = old
+    else:
+        new = store.update_score(agent, domain, effective_score)
     old_gate = store.gate_for_score(old)
     new_gate = store.gate_for_score(new)
 
