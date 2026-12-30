@@ -55,7 +55,11 @@ def _load_live_module():
     return module
 
 
-_LIVE = _load_live_module()
+_LIVE = None
+
+def setup_module(module):
+    global _LIVE
+    _LIVE = _load_live_module()
 
 
 def test_live_suite_timeout_exceeds_one_phase_worst_case():
