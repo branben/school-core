@@ -23,6 +23,42 @@ def _sbpl_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _ancestor_entries(paths: list[str]) -> list[str]:
+    """Every ancestor directory of each path, as resolved literal entries.
+
+    A Seatbelt `(subpath X)` grant covers X and everything beneath it, but it
+    does NOT grant the ENTRY for X's parent. A path resolver that walks a
+    path component by component - node's `realpathSync` does exactly this,
+    via `fs.lstat` on each ancestor - therefore fails with EPERM on the first
+    ancestor it cannot stat, before the tool ever reaches the granted
+    subtree.
+
+    Granting each ancestor lets the resolver walk down to the granted path.
+    It is deliberately `file-read-metadata`, NOT `file-read*`: a
+    `(literal DIR)` under `file-read*` also permits **readdir** of DIR, so
+    the ancestor would become listable. Measured on macOS: with
+    `file-read*` a confined process can enumerate a directory granted only
+    as an entry (`ls <dir>` succeeds); with `file-read-metadata` it cannot
+    (`ls -d <dir>` succeeds, `ls <dir>` is denied). Only the stat/getattrlist
+    operations a path walk needs are granted here.
+
+    `/` is always skipped: `write_sandbox_profile` already grants it, and a
+    literal for it would be redundant.
+    """
+    entries: set[str] = set()
+    for raw in paths:
+        current = Path(raw)
+        while True:
+            parent = current.parent
+            if parent == current:
+                break
+            resolved = str(parent)
+            if resolved != "/":
+                entries.add(resolved)
+            current = parent
+    return sorted(entries)
+
+
 def write_sandbox_profile(
     path: Path,
     *,
@@ -48,6 +84,14 @@ def write_sandbox_profile(
         # Without this literal allow, every sandboxed command dies with SIGABRT.
         lines.append("(allow file-read* (literal \"/\"))")
         lines.extend(f"(allow file-read* (subpath {_sbpl_string(item)}))" for item in allowed_reads)
+        # Ancestor entries: a resolver must be able to STAT each parent on the
+        # way down to a granted subtree. Without these, node dies with
+        # "EPERM: operation not permitted, lstat '/nix'" (and then '/var',
+        # and then the scratch dir) before any command runs.
+        lines.extend(
+            f"(allow file-read-metadata (literal {_sbpl_string(item)}))"
+            for item in _ancestor_entries(allowed_reads)
+        )
     else:
         if deny_home:
             lines.append(f"(deny file-read* (subpath {_sbpl_string(str(Path.home().resolve()))}))")
