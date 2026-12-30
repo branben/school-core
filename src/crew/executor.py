@@ -644,15 +644,22 @@ def call_model(
     # (or can be constructed) so tools are actually served.
     if phase:
         t = transport
-        if t is None:
-            # Try to construct from env; fall back to _omniroute_call on failure.
+        if t is None and root is not None:
+            # Construct from env ONLY when there is a repo root to serve tools
+            # from. A rootless phase call has no filesystem for the tools to act
+            # on: the fallback registry's `turn()` returns [], so the model's
+            # tool_calls are never answered and the loop fails closed at
+            # max_tool_turns -- turning a call that used to be answered into a
+            # TransportError (greptile P1, #212). Rootless calls keep the
+            # tool-less path they had before `from_env` became a live classmethod.
+            # An explicitly-passed `transport` is unaffected: the caller owns it.
             # The transport is pinned to the SELECTED combo. Building it
             # without a model used the transport's own default - a slug the
             # fleet ledger marks retired - so the router's choice was ignored
             # and the request went to a dead credential (school-core-smt3).
             try:
                 from src.tools.omni_relay import OmniRouteTransport
-                t = OmniRouteTransport.from_env(model=combo)
+                t = OmniRouteTransport.from_env(model=combo, timeout=timeout)
             except Exception:
                 t = None
         if t is not None:
