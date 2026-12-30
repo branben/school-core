@@ -176,6 +176,8 @@ class PhaseOrchestrator:
                 # UNDERNEATH this orchestrator - which is the normal case, so
                 # reading `self.transport` alone left the field blank in
                 # production as well as in tests.
+                # Clear transport last_usage so we read THIS attempt's usage, not a previous phase's
+                self.transport.last_usage = None
                 usage = (getattr(metrics, "usage", None)
                          or getattr(self.transport, "last_usage", None) or {})
                 try:
