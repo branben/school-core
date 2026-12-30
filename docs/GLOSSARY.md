@@ -67,7 +67,7 @@ map to it).
 **Transport** — the object that actually carries a request to the gateway and
 can serve tools. **Not** the same as protocol.
 `src/crew/phase_orchestrator.py:44`; it is the `transport` parameter of
-`call_model`, declared at `src/crew/executor.py:539`.
+`call_model`, declared at `src/crew/executor.py:533`.
 
 > **`transport` and `protocol` are different words, and conflating them costs
 > a reader.** PR #214 named its new "protocol" concept off `transport`
