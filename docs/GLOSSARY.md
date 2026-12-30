@@ -130,10 +130,10 @@ proceed without overwriting each other. `src/core/leaf.py:149`.
 
 **RED / GREEN** — RED: a test that fails *for the right reason*, proving the
 defect exists. GREEN: the same test passing once the fix lands. A test that
-was already green proves nothing.
+was already green proves nothing. `scripts/check_tdd.py:2`.
 
 **Commit / push / pull request** — a commit is a saved change; a push sends
-commits to the remote; a pull request asks for them to be merged.
+commits to the remote; a pull request asks for them to be merged. `AGENTS.md:89`.
 
 ---
 
