@@ -54,9 +54,10 @@ http://localhost:20128/v1`).
 **Protocol** — the *shape* of an API call. Two exist: `chat` (an OpenAI-style
 `/chat/completions` request) and `a2a` (a JSON-RPC `message/send` request).
 Same gateway, same credential, different request format.
-Named explicitly by PR #214. Before that, the code only had the a2a branch:
+Both branches are in the code, not added by one PR: the a2a branch is
 `src/crew/executor.py:309` (`A2A = "a2a"`) and
-`src/crew/executor.py:367` (`_a2a_call`).
+`src/crew/executor.py:367` (`_a2a_call`); the chat branch is
+`src/crew/executor.py:324` (`_omniroute_call`).
 
 **A2A** — "agent to agent". A JSON-RPC protocol the gateway exposes at
 `/a2a`. Exactly **one** combo uses it: `a2a/antigravity`.
@@ -112,8 +113,9 @@ judges it: "the compiler runs before the critic speaks".
 **Lens** — one axis a reviewer judges on: correctness, security,
 completeness. `lenses/__init__.py:70`.
 
-**Adversarial review** — two judges hunting for defects in a student's output.
-`src/review/adversarial_reviewer.py:108` (`LensType`).
+**Adversarial review** — two judges hunting for defects in a student's output:
+a CTO on correctness and security, a COO on completeness.
+`src/core/director.py:422`.
 
 ---
 
@@ -149,11 +151,11 @@ the thing that was missing was a **timeout** — not the code. Fixed by PR #212
 Means: no credential for the local gateway was found, so the request never
 left the machine. `src/crew/executor.py:303`.
 
-**The general rule.** A `TypeError` from Python's own type machinery is about
-the *shape of a value*, not about business logic. Read it as "this word was the
-wrong shape here", then find where that word came from — it is almost always
-one hop upstream of the traceback, and it is usually a missing value rather
-than a broken one.
+**The general rule.** A `TypeError` from Python's own type machinery tells you
+about the *shape of a value at this point*; it does not tell you whether the
+intent behind that value was right. Read it as "this word was the wrong shape
+here", then find where that word came from: often one hop upstream of the
+traceback, and often a missing value rather than a broken one.
 
 ---
 
@@ -162,7 +164,8 @@ than a broken one.
 | One idea | Words used for it | Where |
 |---|---|---|
 | a worker and its job | agent / role / context | `src/crew/executor.py:207`, `src/core/router_experience.py:107`, `src/core/router_experience.py:167` |
-| a route to a model | combo / combo map | `src/crew/executor.py:43` |
+| a route to a model | combo | `src/crew/executor.py:43` |
+| the table of those routes | combo map (`COMBO_MAP`) | `src/crew/executor.py:43` |
 | a call's request shape | protocol | `src/crew/executor.py:309`, `src/crew/executor.py:367` |
 | a request carrier | transport | `src/crew/phase_orchestrator.py:44` |
 | a repo identifier | slug | `src/core/repo_reader.py:25` |
