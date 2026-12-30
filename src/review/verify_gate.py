@@ -354,8 +354,11 @@ def run_verify_gate(
             # "verified-failed" verdict either — that turned every unrunnable
             # direct/manual gate into a CRITICAL build finding and zeroed the
             # adversarial score. Report the soft-skip the callers already
-            # surface loudly (bridge log, director LOW advisory), and let
-            # VERIFY_GATE_STRICT=1 escalate the skip to a veto upstream.
+            # surface loudly (bridge log, director finding). The GATE keeps its
+            # visible non-pass; acceptance fail-closes on it independently —
+            # `verification_skipped` is a blocking class in
+            # src/core/acceptance.py, so a skipped gate refuses acceptance by
+            # DEFAULT and VERIFY_GATE_STRICT only escalates the SEVERITY.
             return _skipped_verdict(
                 "(contract)",
                 "No frozen verification contract — candidate cannot self-verify. "

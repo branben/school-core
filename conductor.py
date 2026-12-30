@@ -40,6 +40,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from src.core.scoring import ScoreStore
 from src.core.director import evaluate_and_update
+from src.core.acceptance import (
+    any_blocking_class,
+    derive_acceptance,
+    merge_entire_findings,
+)
 from bookbag import (
     BookbagSignal,
     read_bookbag,
@@ -207,9 +212,10 @@ def _parse_issue_ref(ref: str) -> tuple[str, str, int]:
 def _persist_acceptance(bead: str, cto_v: str, coo_v: str, repo: str = "__global__") -> bool:
     """Compute and persist the bookbag 'accepted' flag from both verdicts.
 
-    Must match director.run_task's acceptance contract (director.py:313):
-    accepted requires BOTH judges PASS at score >= 50, with NO critical
-    finding (a CRITICAL finding is an automatic veto). The teacher review
+    Acceptance is the ONE shared predicate, src/core/acceptance.py
+    (``derive_acceptance``): both judges PASS at score >= 50 with NO
+    blocking-class finding (severity-independent — see BLOCKING_CLASSES).
+    The teacher review
     loops write their individual verdicts/scores/findings but never set
     'accepted', and evaluate_and_update (which conductor calls) does not
     re-derive it — so this flag, once persisted, is authoritative.
@@ -225,21 +231,50 @@ def _persist_acceptance(bead: str, cto_v: str, coo_v: str, repo: str = "__global
     except (TypeError, ValueError):
         cto_score = coo_score = 0.0
     findings = (bag.get("cto_findings", []) or []) + (bag.get("coo_findings", []) or [])
-    # Entire gate: CRITICAL findings from entire review also veto acceptance
-    entire_findings = bag.get("entire_findings") or []
-    if entire_findings and bag.get("entire_status") not in ("skipped", "error", None):
-        findings = findings + entire_findings
-    has_critical = any(
-        str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH") for f in findings
+    # Entire gate: findings from entire review also participate in acceptance.
+    # A sensor that did NOT run records a non-blocking `gate_disabled` finding
+    # (acceptance.merge_entire_findings) so "never ran" != "passed".
+    findings = merge_entire_findings(
+        findings,
+        bag.get("entire_findings") or [],
+        bag.get("entire_status"),
     )
-    accepted = (
-        cto_v == "PASS"
-        and coo_v == "PASS"
-        and cto_score >= 50
-        and coo_score >= 50
-        and not has_critical
+    # An unparseable judge is INCONCLUSIVE, not approving: `adversarial_reviewer`'s
+    # parse-failure branches return verdict=PASS with no findings, so this flag is
+    # the only axis that separates "reviewed" from "the judge crashed" — and
+    # bookbag.py:145-149 already lists `parse_failed` among the fields `accepted`
+    # is derived from. Reading it HERE is what makes the predicate shared instead
+    # of director-local.
+    parse_failed = bool(
+        bag.get("cto_parse_failed") or bag.get("coo_parse_failed")
     )
-    written = locked_update_bookbag(bead, repo, lock_timeout=10.0, accepted=accepted)
+    accepted = derive_acceptance(
+        findings=findings,
+        cto_v=cto_v,
+        coo_v=coo_v,
+        cto_score=cto_score,
+        coo_score=coo_score,
+        parse_failed=parse_failed,
+    )
+    # Persist the EVIDENCE, not just the verdict. The merged `findings` (which is
+    # where the synthetic `gate_disabled` record lives) and the inputs the
+    # decision used were computed and then discarded — measured: the write carried
+    # no `findings` key at all, so "the sensor never ran" was recorded nowhere.
+    # Recording it is the whole reason that finding is not itself a veto.
+    written = locked_update_bookbag(
+        bead, repo, lock_timeout=10.0,
+        accepted=accepted,
+        findings=findings,
+        # The same audit key the sync path writes (director.py), derived from
+        # the same shared predicate, so a PASS/PASS + accepted=False record
+        # explains itself. Deliberately NOT `has_critical`: that name belongs to
+        # the severity axis, and reusing it here would re-create a second
+        # severity-shaped acceptance variable — which is precisely what
+        # test_only_one_acceptance_predicate_exists exists to catch (it fired on
+        # the first draft of this line).
+        has_blocking_finding=any_blocking_class(findings),
+        parse_failed=parse_failed,
+    )
     if written is None:
         print(f"[principal] WARNING: accepted flag for {bead} NOT persisted "
               f"(lock timeout) — disk may show stale accepted=False")
