@@ -19,6 +19,16 @@ Checks (all must pass):
      block — bead, spec, decisions, artifacts (four prior inner-loop files),
      and spec_acceptance. Every cited artifact must exist in the PR diff or
      base tree. Exit non-zero with `SOURCE-BLOCK MISSING — <which field>`.
+  6. the PR's commit messages mention a bead ID (school-core-XXXX), so the
+     outer loop can trace the change to an issue. Docs/config-only changes
+     are exempt.
+  7. absence claims in the PR's commit messages carry a WITNESS. A claim that
+     something did NOT happen ("0 of N", "never ran", "nothing was recorded")
+     cannot be checked by reading the thing it denies, so it must name a
+     command, file, path, or URL. "0 of 14 real runs succeeded" was asserted
+     for months over a consumer's ledger while the producer's own artifacts
+     showed the opposite; nothing flagged it. Detector:
+     `scripts/absence_claims.py`. Docs/config-only changes are exempt.
 
 Exit 0 = pass. Exit 1 = fail, with every failure printed (never the
 first one only -- a partial report hides the rest of the work).
@@ -36,6 +46,15 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+# Import the repo's own modules by package path whether this file is run as
+# `python scripts/review_gate.py` (sys.path[0] == scripts/) or imported as
+# `scripts.review_gate` (sys.path holds the repo root).
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.absence_claims import find_unsupported_absence_claims
 
 # Patterns chosen for low false-positive rate: these are shapes that are
 # almost always a committed credential. Generic "password" matches were
@@ -217,6 +236,29 @@ def _check_source_block(base: str, head: str, files: list[str]) -> list[dict]:
     return []
 
 
+def _absence_claim_failures(text: str) -> list[dict]:
+    """Gate failures for absence claims in `text` that carry no witness.
+
+    A claim that something did NOT happen ("never", "0 of N", "nothing was")
+    cannot be verified by reading the thing it denies. It must name a witness:
+    a backticked command or path, a file with an extension, an absolute or
+    home-relative path, or a URL. Findings use the gate's failure shape so
+    main() can extend its list with them.
+    """
+    failures = []
+    for finding in find_unsupported_absence_claims(text):
+        failures.append({
+            "check": "absence-claim",
+            "file": "commit-message",
+            "detail": (
+                f"absence claim without a witness ({finding['trigger']}): "
+                f"{finding['sentence'][:160]} -- cite the command, file, or URL "
+                f"that shows it. Resembles {finding['shape_hint']}"
+            ),
+        })
+    return failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="origin/main")
@@ -345,6 +387,24 @@ def main() -> int:
                 "file": f"{args.base}...{args.head}",
                 "detail": "PR title/body does not mention a bead ID (school-core-XXXX) — outer loop cannot trace this change to an issue",
             })
+
+    # 7. Absence claims in the PR's commit messages must carry a WITNESS.
+    #    "0 of 14 real runs succeeded" was asserted for months over a
+    #    consumer's ledger while the producer's own artifacts (45 bookbags,
+    #    59 pipeline PRs, a merged PR for a real issue) showed the opposite.
+    #    Nothing flagged it, because the claim named nothing a reader could
+    #    check. An absence claim has to point at something.
+    #    Scope: docs/config/chore-only PRs are exempt (same rule as check 6),
+    #    and the check is silent unless a commit message actually makes an
+    #    absence claim -- so ordinary PRs are unaffected.
+    if files and not all(
+        any(fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(f.rsplit("/", 1)[-1], pat)
+            for pat in NO_BEAD_NEEDED)
+        for f in files
+    ):
+        failures.extend(
+            _absence_claim_failures(git("log", "--format=%B", f"{args.base}..{args.head}"))
+        )
 
     if args.json:
         print(json.dumps({
