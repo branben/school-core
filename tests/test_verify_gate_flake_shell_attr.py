@@ -48,6 +48,12 @@ def test_uses_checks_when_that_is_the_only_candidate(tmp_path):
     assert _resolve_verify_shell_attr(flake) == "checks"
 
 
+def test_finds_a_shell_named_after_an_interpolated_system(tmp_path):
+    """`devShells.${system}.verifyShell` must resolve to verifyShell."""
+    flake = _flake(tmp_path, "{ outputs = { devShells.${system}.verifyShell = 1; }; }")
+    assert _resolve_verify_shell_attr(flake) == "verifyShell"
+
+
 def test_falls_back_to_another_shell_when_no_verify_shaped_one_exists(tmp_path):
     flake = _flake(tmp_path, "{ outputs = { devShells.ci = 1; }; }")
     assert _resolve_verify_shell_attr(flake) == "ci"

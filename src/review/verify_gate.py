@@ -325,8 +325,12 @@ def _flake_ref(flake_path: Path) -> Path:
 #: that.
 VERIFY_SHELL_CANDIDATES = ("verifyShell", "verify", "checks", "check")
 
-#: ``devShells.<name>`` / ``devShell.<name>`` assignments in a flake.
-_DEV_SHELL_RE = re.compile(r"\bdevShells?\.(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\s*=")
+#: ``devShells.<name>`` / ``devShell.<name>`` assignments in a flake. The
+#: optional ``${...}`` segment covers the ``devShells.${system}.verifyShell``
+#: shape that school-core's own flake uses.
+_DEV_SHELL_RE = re.compile(
+    r"\bdevShells?(?:\.\$\{[^}]*\})?\.(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\s*="
+)
 
 
 def _flake_text(flake_path: Path) -> str:
