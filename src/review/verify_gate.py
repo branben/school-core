@@ -198,6 +198,18 @@ _VERIFY_COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", ".hypothesis", ".coverage", "htmlcov", ".DS_Store",
     ".codegraph",
+    # Audio/video assets are not read by typecheck/test/lint commands, and they
+    # dominate the copy: measured 2026-12-31 on sound-royale-ny, `backend/media`
+    # was 1.5 GB of a 4.2 GB scratch copy -- 1,340 MB of it in just 307 `.mp3`
+    # files. Keyed on EXTENSION, never on `.gitignore`: that repo gitignores
+    # live source (`backend/gaia/*.py`, `scripts/*.sh`), so an ignore-file-based
+    # policy would silently stop verifying code. Images are deliberately NOT
+    # excluded -- snapshot and asset checks read them, and they are small.
+    "*.mp3", "*.wav", "*.m4a", "*.aac", "*.flac", "*.ogg", "*.opus",
+    "*.aiff", "*.aif", "*.wma",
+    "*.mp4", "*.mov", "*.webm", "*.mkv", "*.avi", "*.m4v", "*.mpg", "*.mpeg",
+    # Sibling of the already-excluded .codegraph: a search index cache.
+    ".cocoindex_code",
     # .envit/repos/* are deliberate out-of-tree symlinks into ~/.envit/store
     # (pinned read-only dependency checkouts, see AGENTS.md). They are not
     # repo content; copying them would either duplicate large trees or trip
