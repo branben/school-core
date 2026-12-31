@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -314,6 +315,66 @@ def _flake_ref(flake_path: Path) -> Path:
     return flake_path / "flake.nix"
 
 
+#: Flake output attributes that may hold a repo's verification shell, in
+#: preference order. The gate used to hardcode ``#verifyShell``, so a repo
+#: whose flake names its shell anything else (``devShells.verify``, the shape
+#: used by sound-royale-ny) made nix fail with "does not provide attribute" --
+#: the check never ran, and the non-zero exit surfaced as a CRITICAL
+#: ``verify_failed`` that rejected the issue on its merits. One hardcoded
+#: attribute name failed 100% of the time for every repo not named exactly
+#: that.
+VERIFY_SHELL_CANDIDATES = ("verifyShell", "verify", "checks", "check")
+
+#: ``devShells.<name>`` / ``devShell.<name>`` assignments in a flake.
+_DEV_SHELL_RE = re.compile(r"\bdevShells?\.(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\s*=")
+
+
+def _flake_text(flake_path: Path) -> str:
+    """The flake's own source, or "" when it cannot be read."""
+    flake_file = Path(flake_path)
+    if flake_file.is_dir():
+        flake_file = flake_file / "flake.nix"
+    try:
+        return flake_file.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _flake_dev_shells(flake_path: Path) -> list[str]:
+    """Names of the development shells the flake's own source declares.
+
+    A textual scan, deliberately: evaluating the flake to list its outputs
+    needs the network (nixpkgs) and turns a cheap local read into a slow,
+    network-dependent step. The scan only needs to find the ASSIGNMENT, so a
+    shell defined in a helper function is still found by name.
+    """
+    names: list[str] = []
+    for match in _DEV_SHELL_RE.finditer(_flake_text(flake_path)):
+        name = match.group("name")
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _resolve_verify_shell_attr(flake_path: Path) -> str:
+    """The flake output attribute that holds this repo's verification shell.
+
+    Always returns an attribute. When the flake declares no ``devShells.<name>``
+    this scan can read, the legacy ``verifyShell`` is used: a flake may build
+    its shells from a helper (flake-utils' eachDefaultSystem) without naming
+    them textually, and skipping such a repo would silence its checks.
+    """
+    shells = _flake_dev_shells(flake_path)
+    for candidate in VERIFY_SHELL_CANDIDATES:
+        if candidate in shells:
+            return candidate
+    if shells:
+        # No verify-shaped shell, but the flake DOES declare one: use it
+        # rather than inventing an attribute nix will reject.
+        return shells[0]
+    return VERIFY_SHELL_CANDIDATES[0]
+
+
 def _yaml_load(path: Path) -> dict:
     """Parse YAML faithfully; missing parser must not change command semantics."""
     text = path.read_text()
@@ -424,6 +485,8 @@ def run_verify_gate(
     if not Path(flake_ref).exists() and not (Path(flake_path) / "flake.nix").exists():
         return _skipped_verdict("(flake)", f"No flake.nix found at {flake_path} — verify gate SKIPPED.")
 
+    verify_shell = _resolve_verify_shell_attr(flake_path)
+
     scratch_base = scratch_base_path()
     scratch_base.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="school-verify-", dir=str(scratch_base)))
@@ -506,7 +569,7 @@ def run_verify_gate(
             else:
                 shell += " " + " ".join(map(shlex.quote, [
                     "/bin/bash", "-c", command["cmd"]]))
-            argv = [nix_bin, "develop", f"{flake_ref}#verifyShell", "--command",
+            argv = [nix_bin, "develop", f"{flake_ref}#{verify_shell}", "--command",
                     "/bin/bash", "-c", shell]
             started = time.monotonic()
             try:
