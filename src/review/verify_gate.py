@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -54,6 +55,32 @@ _EXT_TO_LANG = {
     ".rb": "ruby",
     ".php": "php",
 }
+
+
+#: Readable paths for the verify gate's confined sandbox.
+#:
+#: Each entry is granted as `(subpath ...)`. A subtree grant does NOT grant
+#: its PARENT directory entry, and toolchains resolve their own paths by
+#: stat'ing the parent first: node lstat()s the parent of the nix store
+#: path and dies with "EPERM: operation not permitted, lstat '/nix'".
+#: That killed every `pnpm lint` / `pnpm test` verify command with a
+#: CRITICAL verify_failed finding, so no PR could ever be accepted.
+#:
+#: `/nix` is deliberately NOT listed here. A `(subpath "/nix")` entry is a
+#: `file-read*` grant, so it permits readdir AND read of everything beneath
+#: it - including `/nix/var`, which holds the nix daemon's state (profiles,
+#: gcroots, the store database). Candidate-declared verify commands must not
+#: be able to read that. The parent ENTRY the resolver needs is granted by
+#: `write_sandbox_profile`'s ancestor handling (`file-read-metadata` per
+#: ancestor), so the read surface stops at the toolchain: `/nix/store`.
+VERIFY_READABLE_PATHS = [
+    Path("/nix/store"),
+    Path("/System"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/dev"),
+]
 
 
 def _language_for_path(path: str) -> Optional[str]:
@@ -171,6 +198,18 @@ _VERIFY_COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", ".hypothesis", ".coverage", "htmlcov", ".DS_Store",
     ".codegraph",
+    # Audio/video assets are not read by typecheck/test/lint commands, and they
+    # dominate the copy: measured 2026-12-31 on sound-royale-ny, `backend/media`
+    # was 1.5 GB of a 4.2 GB scratch copy -- 1,340 MB of it in just 307 `.mp3`
+    # files. Keyed on EXTENSION, never on `.gitignore`: that repo gitignores
+    # live source (`backend/gaia/*.py`, `scripts/*.sh`), so an ignore-file-based
+    # policy would silently stop verifying code. Images are deliberately NOT
+    # excluded -- snapshot and asset checks read them, and they are small.
+    "*.mp3", "*.wav", "*.m4a", "*.aac", "*.flac", "*.ogg", "*.opus",
+    "*.aiff", "*.aif", "*.wma",
+    "*.mp4", "*.mov", "*.webm", "*.mkv", "*.avi", "*.m4v", "*.mpg", "*.mpeg",
+    # Sibling of the already-excluded .codegraph: a search index cache.
+    ".cocoindex_code",
     # .envit/repos/* are deliberate out-of-tree symlinks into ~/.envit/store
     # (pinned read-only dependency checkouts, see AGENTS.md). They are not
     # repo content; copying them would either duplicate large trees or trip
@@ -189,6 +228,21 @@ _VERIFY_COPY_IGNORE = shutil.ignore_patterns(
 def _has_node_modules(repo_path: Path) -> bool:
     """Check if the repo has a pre-installed node_modules directory."""
     return (repo_path / "node_modules").is_dir()
+
+
+def _node_modules_measure(repo_path: Path) -> int:
+    """Size of the dependency tree as the 500 MiB copy cap measures it.
+
+    ``Path.rglob`` does NOT descend into directory symlinks, so pnpm's
+    ``node_modules/<pkg> -> .pnpm/...`` links are never counted. This is the
+    measure the cap uses, and it is ~5.2x weaker than the copy cost it claims
+    to bound when the copy FOLLOWS those links (bead ``school-core-sc1m``
+    tracks the stale measure; the threshold is unchanged here).
+    """
+    node_modules = Path(repo_path) / "node_modules"
+    if not node_modules.is_dir():
+        return 0
+    return sum(file.stat().st_size for file in node_modules.rglob("*") if file.is_file())
 
 
 def _validate_copy_symlinks(repo_path: Path) -> None:
@@ -227,20 +281,194 @@ def _validate_copy_symlinks(repo_path: Path) -> None:
                 directories.append(source)
 
 
+def _node_modules_dirs(repo_path: Path) -> list[Path]:
+    """Every REAL ``node_modules`` directory in the repo, outermost first.
+
+    Symlinked directories are not descended into (a link is not a tree we
+    own), ignored directories are skipped (the same set the copy uses), and a
+    ``node_modules`` found is NOT descended into either -- a ``node_modules``
+    nested inside another one belongs to that outer tree and is copied with
+    it. The result is therefore a list of pairwise non-nested directories.
+
+    A NESTED ``node_modules`` (a workspace package's own dependency tree) is
+    a separate copy unit: it is excluded from pass 1 and copied with its
+    symlinks preserved in pass 2, so nothing is dropped and no dependency
+    tree is read twice.
+    """
+    found: list[Path] = []
+    stack: list[Path] = [Path(repo_path)]
+    while stack:
+        directory = stack.pop()
+        try:
+            with os.scandir(directory) as scan:
+                entries = list(scan)
+        except OSError:
+            continue
+        names = [entry.name for entry in entries]
+        ignored = set(_VERIFY_COPY_IGNORE(str(directory), names))
+        for entry in entries:
+            if entry.name in ignored or entry.is_symlink():
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            child = directory / entry.name
+            if entry.name == "node_modules":
+                found.append(child)
+            else:
+                stack.append(child)
+    return found
+
+
+class UnsafeDependencyTree(ValueError):
+    """A dependency tree contains a link that would escape the scratch copy.
+
+    Raised when an ABSOLUTE symlink is found under ``node_modules``. Pass 2
+    preserves links verbatim, so an absolute link would keep pointing at the
+    shared cached clone. This is a distinct type so the gate can fail CLOSED
+    on it (a visible skipped verification) without also swallowing unrelated
+    copy failures (disk full, permissions) as if they were the same thing.
+    """
+
+
+def _reject_absolute_symlinks_under(directory: Path) -> None:
+    """Reject ABSOLUTE symlinks inside a dependency tree.
+
+    Pass 2 preserves symlinks, so a RELATIVE link keeps resolving inside the
+    scratch copy. An ABSOLUTE link would keep pointing at the SOURCE tree --
+    and a verify command writing through it would mutate the shared cached
+    clone, which is exactly what this module promises never to allow. Such a
+    link is therefore rejected rather than copied. This fails CLOSED: the
+    gate reports a skipped verification instead of copying a link that
+    reaches outside the scratch tree.
+
+    The scan does not follow symlinked directories, so it visits each link
+    exactly once and never descends into a link's target.
+
+    Raises :class:`UnsafeDependencyTree`, which the gate catches separately
+    from a generic copy failure so an unsafe tree is never silently
+    downgraded to a soft skip.
+    """
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        for name in list(dirnames) + list(filenames):
+            candidate = Path(dirpath) / name
+            if not candidate.is_symlink():
+                continue
+            try:
+                target = os.readlink(candidate)
+            except OSError:
+                continue
+            if os.path.isabs(target):
+                raise UnsafeDependencyTree(
+                    f"absolute symlink under node_modules would escape the "
+                    f"scratch copy: {candidate} -> {target}"
+                )
+
+
 def _copy_repo_to_scratch(
     repo_path: Path,
     work: Path,
     *,
     copy_function=shutil.copy2,
 ) -> Path:
-    """Validate symlinks, then copy the repository with gate exclusions."""
+    """Validate symlinks, then copy the repository with gate exclusions.
+
+    The copy runs in TWO passes so that symlink preservation is scoped to the
+    dependency tree and nothing else.
+
+    Pass 1 copies the repository with ``symlinks=False`` -- the historical
+    behaviour, unchanged for every symlink outside ``node_modules``: a
+    symlink is MATERIALISED as a regular file holding its target's contents.
+    That is why the pre-existing guard
+    ``tests/test_verify_gate_copy_invariants.py::
+    test_copy_preserves_safe_in_repo_file_symlink_contents`` still holds, and
+    why an in-repo absolute link outside ``node_modules`` stays safe: its
+    content is copied, so the link never reaches back into the source.
+
+    Pass 2 copies each ``node_modules`` tree with ``symlinks=True``. A pnpm
+    ``node_modules`` is mostly RELATIVE symlinks into ``.pnpm/``, many
+    resolving to the SAME payload, and ``symlinks=False`` FOLLOWS them and
+    re-reads that payload once per link.
+
+    Measured on the real cached clone (sound-royale-ny), counting the copy's
+    own ``copy_function`` calls (READ cost -- the harness writes no payload).
+    With the SAME ``_VERIFY_COPY_IGNORE`` set on both sides:
+
+        base  node_modules subtree (links followed): 2321.6 MiB / 227,477 file-copies
+        new   node_modules subtree (links preserved):  446.7 MiB /  48,109 file-copies
+        base  whole repository:                       2327.8 MiB / 228,089 file-copies
+        new   whole repository:                        452.9 MiB /  48,721 file-copies
+
+    -- a 5.20x amplification removed. (A subtree copy with NO ignore at all
+    reads 2321.6 MiB / 227,500 and 446.7 MiB / 48,116; the small differences
+    are the ``_VERIFY_COPY_IGNORE`` exclusions -- ``env`` and ``.claude``
+    directories and ``.env.*`` files that live inside ``node_modules``.)
+
+    The 500 MiB copy cap NEVER FIRED. Its measure is
+    ``sum(f.stat().st_size for f in node_modules.rglob("*") if f.is_file())``
+    = 468,446,350 bytes = 446.7 MiB against a 500 MiB (524,288,000 byte)
+    cap, so the gate logged "node_modules will be copied" and PROCEEDED.
+    ``Path.rglob`` does not descend into directory symlinks, so pnpm's
+    ``node_modules/<pkg> -> .pnpm/...`` links are never counted. The defect
+    was a cap whose MEASURE is ~5.2x weaker than the copy cost it claims to
+    bound -- a fail-open guard, not a veto. What was excessive was the COPY
+    cost (5.2x), which is what this change removes; the threshold is
+    unchanged (bead ``school-core-sc1m`` tracks the stale measure).
+
+    Isolation inside ``node_modules``: a preserved link is copied VERBATIM, so
+    a RELATIVE link resolves inside the scratch copy and a verify command
+    writing through it lands in the scratch ``.pnpm``, never in the shared
+    clone. An ABSOLUTE link would still point back at the source, so
+    ``_reject_absolute_symlinks_under`` rejects it outright -- absolute links
+    under ``node_modules`` are refused, not sanitised.
+    """
     _validate_copy_symlinks(repo_path)
-    return shutil.copytree(
+    repo_path = Path(repo_path)
+    work = Path(work)
+
+    node_modules_dirs = _node_modules_dirs(repo_path)
+
+    # Scan for absolute links BEFORE copying anything: an unsafe tree must be
+    # refused without first spending the copy, and the refusal must happen
+    # before a link that reaches back into the source is ever written to disk.
+    for node_modules in node_modules_dirs:
+        _reject_absolute_symlinks_under(node_modules)
+
+    excluded = {os.path.normpath(os.fspath(path)) for path in node_modules_dirs}
+
+    def _ignore(src, names):
+        """_VERIFY_COPY_IGNORE, plus the dependency trees (pass 2's job).
+
+        ``_VERIFY_COPY_IGNORE`` is a ``shutil.ignore_patterns`` CALLABLE and
+        is left untouched -- other tests assert on what it ignores. The
+        wrapper only ADDS the ``node_modules`` directories that pass 2 copies
+        with symlinks preserved. Anything else (including a NESTED
+        ``node_modules`` that belongs to an outer dependency tree) stays
+        exactly as the historical copy left it.
+        """
+        ignored = set(_VERIFY_COPY_IGNORE(src, names))
+        for name in names:
+            candidate = os.path.normpath(os.path.join(os.fspath(src), name))
+            if candidate in excluded:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(
         repo_path,
         work,
-        ignore=_VERIFY_COPY_IGNORE,
+        ignore=_ignore,
+        symlinks=False,
         copy_function=copy_function,
     )
+
+    for node_modules in node_modules_dirs:
+        shutil.copytree(
+            node_modules,
+            work / node_modules.relative_to(repo_path),
+            ignore=_VERIFY_COPY_IGNORE,
+            symlinks=True,
+            copy_function=copy_function,
+        )
+    return work
 
 
 def scratch_base_path() -> Path:
@@ -286,6 +514,70 @@ def _flake_ref(flake_path: Path) -> Path:
     if (flake_path / "flake.nix").exists():
         return flake_path
     return flake_path / "flake.nix"
+
+
+#: Flake output attributes that may hold a repo's verification shell, in
+#: preference order. The gate used to hardcode ``#verifyShell``, so a repo
+#: whose flake names its shell anything else (``devShells.verify``, the shape
+#: used by sound-royale-ny) made nix fail with "does not provide attribute" --
+#: the check never ran, and the non-zero exit surfaced as a CRITICAL
+#: ``verify_failed`` that rejected the issue on its merits. One hardcoded
+#: attribute name failed 100% of the time for every repo not named exactly
+#: that.
+VERIFY_SHELL_CANDIDATES = ("verifyShell", "verify", "checks", "check")
+
+#: ``devShells.<name>`` / ``devShell.<name>`` assignments in a flake. The
+#: optional ``${...}`` segment covers the ``devShells.${system}.verifyShell``
+#: shape that school-core's own flake uses.
+_DEV_SHELL_RE = re.compile(
+    r"\bdevShells?(?:\.\$\{[^}]*\})?\.(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\s*="
+)
+
+
+def _flake_text(flake_path: Path) -> str:
+    """The flake's own source, or "" when it cannot be read."""
+    flake_file = Path(flake_path)
+    if flake_file.is_dir():
+        flake_file = flake_file / "flake.nix"
+    try:
+        return flake_file.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _flake_dev_shells(flake_path: Path) -> list[str]:
+    """Names of the development shells the flake's own source declares.
+
+    A textual scan, deliberately: evaluating the flake to list its outputs
+    needs the network (nixpkgs) and turns a cheap local read into a slow,
+    network-dependent step. The scan only needs to find the ASSIGNMENT, so a
+    shell defined in a helper function is still found by name.
+    """
+    names: list[str] = []
+    for match in _DEV_SHELL_RE.finditer(_flake_text(flake_path)):
+        name = match.group("name")
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _resolve_verify_shell_attr(flake_path: Path) -> str:
+    """The flake output attribute that holds this repo's verification shell.
+
+    Always returns an attribute. When the flake declares no ``devShells.<name>``
+    this scan can read, the legacy ``verifyShell`` is used: a flake may build
+    its shells from a helper (flake-utils' eachDefaultSystem) without naming
+    them textually, and skipping such a repo would silence its checks.
+    """
+    shells = _flake_dev_shells(flake_path)
+    for candidate in VERIFY_SHELL_CANDIDATES:
+        if candidate in shells:
+            return candidate
+    if shells:
+        # No verify-shaped shell, but the flake DOES declare one: use it
+        # rather than inventing an attribute nix will reject.
+        return shells[0]
+    return VERIFY_SHELL_CANDIDATES[0]
 
 
 def _yaml_load(path: Path) -> dict:
@@ -354,8 +646,11 @@ def run_verify_gate(
             # "verified-failed" verdict either — that turned every unrunnable
             # direct/manual gate into a CRITICAL build finding and zeroed the
             # adversarial score. Report the soft-skip the callers already
-            # surface loudly (bridge log, director LOW advisory), and let
-            # VERIFY_GATE_STRICT=1 escalate the skip to a veto upstream.
+            # surface loudly (bridge log, director finding). The GATE keeps its
+            # visible non-pass; acceptance fail-closes on it independently —
+            # `verification_skipped` is a blocking class in
+            # src/core/acceptance.py, so a skipped gate refuses acceptance by
+            # DEFAULT and VERIFY_GATE_STRICT only escalates the SEVERITY.
             return _skipped_verdict(
                 "(contract)",
                 "No frozen verification contract — candidate cannot self-verify. "
@@ -395,6 +690,8 @@ def run_verify_gate(
     if not Path(flake_ref).exists() and not (Path(flake_path) / "flake.nix").exists():
         return _skipped_verdict("(flake)", f"No flake.nix found at {flake_path} — verify gate SKIPPED.")
 
+    verify_shell = _resolve_verify_shell_attr(flake_path)
+
     scratch_base = scratch_base_path()
     scratch_base.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="school-verify-", dir=str(scratch_base)))
@@ -408,10 +705,7 @@ def run_verify_gate(
             writable_paths=[scratch],
             allow_network=False,
             confine_reads=True,
-            readable_paths=[
-                Path("/nix/store"), Path("/System"), Path("/usr"),
-                Path("/bin"), Path("/sbin"), Path("/dev"),
-            ],
+            readable_paths=list(VERIFY_READABLE_PATHS),
         )
         copied_bytes = 0
 
@@ -424,14 +718,27 @@ def run_verify_gate(
             return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
 
         if _has_node_modules(repo_path):
-            node_modules = repo_path / "node_modules"
-            size = sum(file.stat().st_size for file in node_modules.rglob("*") if file.is_file())
+            size = _node_modules_measure(repo_path)
             if size < 500 * 1024 * 1024:
-                sys.stderr.write(f"[verify_gate] node_modules will be copied ({size / 1024 / 1024:.1f}MB)\n")
+                sys.stderr.write(
+                    f"[verify_gate] node_modules will be copied ({size / 1024 / 1024:.1f} MiB)\n"
+                )
             else:
-                return _skipped_verdict("(node_modules)", "Dependencies exceed the 500MB isolated-copy limit.")
+                return _skipped_verdict(
+                    "(node_modules)",
+                    "Dependencies exceed the 500 MiB isolated-copy limit (500MB).",
+                )
 
-        _copy_repo_to_scratch(repo_path, work, copy_function=copy_file)
+        try:
+            _copy_repo_to_scratch(repo_path, work, copy_function=copy_file)
+        except UnsafeDependencyTree as exc:
+            # A dependency tree contains an ABSOLUTE link that would keep
+            # pointing at the shared cached clone. Fail CLOSED: a visible
+            # skipped verification, never a copy that reaches back into the
+            # source. Only this specific condition is downgraded -- an
+            # unrelated copy failure (disk full, permissions) must keep
+            # propagating so it surfaces as a gate ERROR, not a soft skip.
+            return _skipped_verdict("(copy)", f"Unsafe dependency tree: {exc}")
         # TOCTOU fix: verify hashes on copied files, not before copy.
         # A candidate could modify files between the pre-copy hash check
         # and the actual copy. Re-verify on the copied files.
@@ -480,7 +787,7 @@ def run_verify_gate(
             else:
                 shell += " " + " ".join(map(shlex.quote, [
                     "/bin/bash", "-c", command["cmd"]]))
-            argv = [nix_bin, "develop", f"{flake_ref}#verifyShell", "--command",
+            argv = [nix_bin, "develop", f"{flake_ref}#{verify_shell}", "--command",
                     "/bin/bash", "-c", shell]
             started = time.monotonic()
             try:

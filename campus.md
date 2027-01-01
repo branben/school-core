@@ -259,7 +259,7 @@ real risk.
 | Capability | Status | Notes |
 |---|---|---|
 | Students (Hermes) | ✅ Wired | `orca` terminal dispatch; `--yolo --accept-hooks` |
-| Principal verify gate (execute code) | ✅ Wired | `verify_gate.py` + `flake.nix#verifyShell`. The school-loop execute preflight fails clearly when Nix or `verifyShell` is unavailable, while the hosted board job still publishes committed state. Direct/manual `verify_gate.py` callers receive a visible soft-skip by default — never a fake compile failure; `VERIFY_GATE_STRICT=1` escalates an unrunnable gate to an issue FAIL (R6). Determinate Nix installed 2026-08-11; `flake.nix` pinned `44f5152`. |
+| Principal verify gate (execute code) | ✅ Wired | `verify_gate.py` + `flake.nix#verifyShell`. The school-loop execute preflight fails clearly when Nix or `verifyShell` is unavailable, while the hosted board job still publishes committed state. Direct/manual `verify_gate.py` callers receive a visible soft-skip by default — never a fake compile failure; that soft-skip still REFUSES acceptance, because `verification_skipped` is a blocking class in `src/core/acceptance.py` (a gate that never ran cannot accept work). `VERIFY_GATE_STRICT=1` additionally escalates an unrunnable gate to an issue FAIL and records CRITICAL instead of LOW severity (R6). Determinate Nix installed 2026-08-11; `flake.nix` pinned `44f5152`. |
 | Layer 1 — Serena LSP symbols | ✅ Wired | `context_orchestrator._serena_context` resolves prompt identifiers to exact `file:line` locations |
 | Adversarial review (text) | ✅ Wired | `adversarial_reviewer.py` — judges student *prose* via `agy/gemini-3.5-flash-high` |
 | Layer 0 — CocoIndex vault | ✅ Wired | `context_orchestrator._cocoindex_context` calls `ccc search` for domain glossary |

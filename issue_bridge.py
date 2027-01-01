@@ -42,6 +42,11 @@ if TYPE_CHECKING:
 from src.tools.github_fetcher import fetch_issues, load_config, _gh_command
 from src.crew.executor import call_model, get_role_for_domain
 from src.core.capabilities import CapabilityBundle, resolve_capability
+from src.core.acceptance import (
+    any_blocking_class,
+    derive_acceptance,
+    merge_entire_findings,
+)
 from src.core.resilience import sanitize_input_text
 from src.core.scoring import ScoreStore
 from src.tools.school_mail import notify_issue_alert
@@ -1047,9 +1052,12 @@ def _run_verify_gate(
     in the default direct/manual path (the gate is reported as a finding, not a
     crash). The scheduled school-loop performs a hard Nix + verifyShell
     preflight before this function is reached. The reusable gate itself emits a
-    visible soft-skip when its toolchain or commands are unavailable. When
-    VERIFY_GATE_STRICT=1, an unrunnable gate escalates to a FAIL verdict instead
-    of returning None (the issue cannot pass unverified).
+    visible soft-skip when its toolchain or commands are unavailable. That
+    soft-skip is NOT advisory to acceptance: `verification_skipped` is a blocking
+    class (src/core/acceptance.py), so a gate that never ran refuses acceptance by
+    default. VERIFY_GATE_STRICT=1 escalates an unrunnable gate to a FAIL verdict
+    instead of returning None (the issue cannot pass unverified) and records
+    CRITICAL rather than LOW severity.
 
     When *diff_text* is provided (the student's code output), the gate detects
     the languages present and only runs relevant verify commands.
@@ -1328,8 +1336,8 @@ def _merge_async_teacher_verdicts(
     - Polls ``read_bookbag`` until both verdicts are present or ``timeout``
       elapses (mirrors conductor waiting inside the student's Orca terminal).
     - Recomputes the exercise-level acceptance from the two verdicts through
-      the same contract as ``director._run_two_judge_review``
-      (PASS + PASS @ >= 50 with no CRITICAL finding).
+      the ONE shared predicate, ``src/core/acceptance.derive_acceptance``
+      (PASS + PASS @ >= 50 with no blocking-class finding).
     - Writes the merged ``review`` back into ``task_result`` and returns the
       number of verdicts observed (0, 1, or 2).
 
@@ -1363,21 +1371,30 @@ def _merge_async_teacher_verdicts(
     coo_v = bag.get("coo_verdict", "")
     if merged:
         findings = (bag.get("cto_findings", []) or []) + (bag.get("coo_findings", []) or [])
-        entire_findings = bag.get("entire_findings") or []
-        if entire_findings and bag.get("entire_status") not in ("skipped", "error", None):
-            findings = findings + entire_findings
-        has_critical = any(
-            str(f.get("severity", "")).upper() == "CRITICAL" for f in findings
+        findings = merge_entire_findings(
+            findings,
+            bag.get("entire_findings") or [],
+            bag.get("entire_status"),
         )
         try:
             cto_score = float(bag.get("cto_score", 0) or 0)
             coo_score = float(bag.get("coo_score", 0) or 0)
         except (TypeError, ValueError):
             cto_score = coo_score = 0.0
-        accepted = bool(
-            cto_v == "PASS" and coo_v == "PASS"
-            and cto_score >= 50 and coo_score >= 50
-            and not has_critical
+        # An unparseable judge is INCONCLUSIVE, not approving (see
+        # src/core/acceptance.py::derive_acceptance). adversarial_reviewer's
+        # parse-failure branches return verdict=PASS with no findings, so this
+        # flag is the only axis separating "reviewed" from "the judge crashed".
+        parse_failed = bool(
+            bag.get("cto_parse_failed") or bag.get("coo_parse_failed")
+        )
+        accepted = derive_acceptance(
+            findings=findings,
+            cto_v=cto_v,
+            coo_v=coo_v,
+            cto_score=cto_score,
+            coo_score=coo_score,
+            parse_failed=parse_failed,
         )
         # Persist the derived `accepted` flag so later consumers (readers of
         # the bookbag, the conductor's _validate_verdict) see the same verdict.
@@ -1385,8 +1402,19 @@ def _merge_async_teacher_verdicts(
         # (bookbag.py:435-436), so `except Exception` cannot see it — capture
         # the return and warn, or the bookbag keeps a stale `accepted` that
         # conductor.py:1513 later reads to score the run.
+        # The merged findings and the inputs go with it: without them a
+        # PASS/PASS record with accepted=False cannot be explained.
         try:
-            _written = locked_update_bookbag(bead, repo, lock_timeout=10.0, accepted=accepted)
+            _written = locked_update_bookbag(
+                bead, repo, lock_timeout=10.0,
+                accepted=accepted,
+                findings=findings,
+                # Same audit key as the sync path (director.py); see
+                # conductor._persist_acceptance for why this is not
+                # `has_critical`.
+                has_blocking_finding=any_blocking_class(findings),
+                parse_failed=parse_failed,
+            )
             if _written is None:
                 print(f"  ⚠ Could not persist accepted={accepted} for {bead} (lock timeout)")
         except Exception as e:  # noqa: BLE001

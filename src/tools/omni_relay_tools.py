@@ -616,6 +616,14 @@ class ToolRegistry:
         """Run one allowlisted tool. Anything else raises `ToolError`."""
         if not isinstance(name, str) or name not in _ALLOWED:
             raise ToolError(f"tool not available: {name!r}")
+        # `read_only` gates DISPATCH, not only advertisement. `_ALLOWED`
+        # contains `apply_patch`, and a model can request a tool that was never
+        # advertised -- so an unadvertised request reached `_apply_patch` and
+        # ran `git apply` during a read-only phase (`prime`/`plan`/`review`),
+        # mutating the repository. `definitions()` hiding the schema is not a
+        # guard; this is (school-core-bzr3).
+        if self._read_only and name not in self.names:
+            raise ToolError(f"tool not available in read-only mode: {name!r}")
         if not isinstance(args, dict):
             raise ToolError("tool arguments must be an object")
 
