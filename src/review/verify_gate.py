@@ -230,6 +230,21 @@ def _has_node_modules(repo_path: Path) -> bool:
     return (repo_path / "node_modules").is_dir()
 
 
+def _node_modules_measure(repo_path: Path) -> int:
+    """Size of the dependency tree as the 500 MiB copy cap measures it.
+
+    ``Path.rglob`` does NOT descend into directory symlinks, so pnpm's
+    ``node_modules/<pkg> -> .pnpm/...`` links are never counted. This is the
+    measure the cap uses, and it is ~5.2x weaker than the copy cost it claims
+    to bound when the copy FOLLOWS those links (bead ``school-core-sc1m``
+    tracks the stale measure; the threshold is unchanged here).
+    """
+    node_modules = Path(repo_path) / "node_modules"
+    if not node_modules.is_dir():
+        return 0
+    return sum(file.stat().st_size for file in node_modules.rglob("*") if file.is_file())
+
+
 def _validate_copy_symlinks(repo_path: Path) -> None:
     """Reject copied symlinks that escape the repo or bypass copy exclusions."""
     repo_root = Path(repo_path).resolve(strict=True)
@@ -266,6 +281,89 @@ def _validate_copy_symlinks(repo_path: Path) -> None:
                 directories.append(source)
 
 
+def _node_modules_dirs(repo_path: Path) -> list[Path]:
+    """Every REAL ``node_modules`` directory in the repo, outermost first.
+
+    Symlinked directories are not descended into (a link is not a tree we
+    own), ignored directories are skipped (the same set the copy uses), and a
+    ``node_modules`` found is NOT descended into either -- a ``node_modules``
+    nested inside another one belongs to that outer tree and is copied with
+    it. The result is therefore a list of pairwise non-nested directories.
+
+    A NESTED ``node_modules`` (a workspace package's own dependency tree) is
+    a separate copy unit: it is excluded from pass 1 and copied with its
+    symlinks preserved in pass 2, so nothing is dropped and no dependency
+    tree is read twice.
+    """
+    found: list[Path] = []
+    stack: list[Path] = [Path(repo_path)]
+    while stack:
+        directory = stack.pop()
+        try:
+            with os.scandir(directory) as scan:
+                entries = list(scan)
+        except OSError:
+            continue
+        names = [entry.name for entry in entries]
+        ignored = set(_VERIFY_COPY_IGNORE(str(directory), names))
+        for entry in entries:
+            if entry.name in ignored or entry.is_symlink():
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            child = directory / entry.name
+            if entry.name == "node_modules":
+                found.append(child)
+            else:
+                stack.append(child)
+    return found
+
+
+class UnsafeDependencyTree(ValueError):
+    """A dependency tree contains a link that would escape the scratch copy.
+
+    Raised when an ABSOLUTE symlink is found under ``node_modules``. Pass 2
+    preserves links verbatim, so an absolute link would keep pointing at the
+    shared cached clone. This is a distinct type so the gate can fail CLOSED
+    on it (a visible skipped verification) without also swallowing unrelated
+    copy failures (disk full, permissions) as if they were the same thing.
+    """
+
+
+def _reject_absolute_symlinks_under(directory: Path) -> None:
+    """Reject ABSOLUTE symlinks inside a dependency tree.
+
+    Pass 2 preserves symlinks, so a RELATIVE link keeps resolving inside the
+    scratch copy. An ABSOLUTE link would keep pointing at the SOURCE tree --
+    and a verify command writing through it would mutate the shared cached
+    clone, which is exactly what this module promises never to allow. Such a
+    link is therefore rejected rather than copied. This fails CLOSED: the
+    gate reports a skipped verification instead of copying a link that
+    reaches outside the scratch tree.
+
+    The scan does not follow symlinked directories, so it visits each link
+    exactly once and never descends into a link's target.
+
+    Raises :class:`UnsafeDependencyTree`, which the gate catches separately
+    from a generic copy failure so an unsafe tree is never silently
+    downgraded to a soft skip.
+    """
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        for name in list(dirnames) + list(filenames):
+            candidate = Path(dirpath) / name
+            if not candidate.is_symlink():
+                continue
+            try:
+                target = os.readlink(candidate)
+            except OSError:
+                continue
+            if os.path.isabs(target):
+                raise UnsafeDependencyTree(
+                    f"absolute symlink under node_modules would escape the "
+                    f"scratch copy: {candidate} -> {target}"
+                )
+
+
 def _copy_repo_to_scratch(
     repo_path: Path,
     work: Path,
@@ -274,27 +372,103 @@ def _copy_repo_to_scratch(
 ) -> Path:
     """Validate symlinks, then copy the repository with gate exclusions.
 
-    ``symlinks=True`` is load-bearing, not cosmetic. A pnpm ``node_modules`` is
-    mostly RELATIVE symlinks into ``.pnpm/``, many resolving to the SAME payload.
-    Following them re-reads that payload once per link -- measured on
-    sound-royale-ny: 2321.6 MB read / 227,500 file-copies for a 446.7 MB tree, a
-    5.20x amplification. That is what pushed the copy past the 500 MB cap and made
-    the gate SKIP on every pnpm repo (and ``verification_skipped`` is a blocking
-    class). Preserving them reads each payload once: 446.7 MB / 48,116 files.
+    The copy runs in TWO passes so that symlink preservation is scoped to the
+    dependency tree and nothing else.
 
-    Isolation is unchanged. The links are relative, so the copy is self-contained
-    and a verify command writing through one lands in the scratch ``.pnpm``, never
-    in the shared clone -- and ``_validate_copy_symlinks`` has already rejected any
-    link whose target escapes the repo root.
+    Pass 1 copies the repository with ``symlinks=False`` -- the historical
+    behaviour, unchanged for every symlink outside ``node_modules``: a
+    symlink is MATERIALISED as a regular file holding its target's contents.
+    That is why the pre-existing guard
+    ``tests/test_verify_gate_copy_invariants.py::
+    test_copy_preserves_safe_in_repo_file_symlink_contents`` still holds, and
+    why an in-repo absolute link outside ``node_modules`` stays safe: its
+    content is copied, so the link never reaches back into the source.
+
+    Pass 2 copies each ``node_modules`` tree with ``symlinks=True``. A pnpm
+    ``node_modules`` is mostly RELATIVE symlinks into ``.pnpm/``, many
+    resolving to the SAME payload, and ``symlinks=False`` FOLLOWS them and
+    re-reads that payload once per link.
+
+    Measured on the real cached clone (sound-royale-ny), counting the copy's
+    own ``copy_function`` calls (READ cost -- the harness writes no payload).
+    With the SAME ``_VERIFY_COPY_IGNORE`` set on both sides:
+
+        base  node_modules subtree (links followed): 2321.6 MiB / 227,477 file-copies
+        new   node_modules subtree (links preserved):  446.7 MiB /  48,109 file-copies
+        base  whole repository:                       2327.8 MiB / 228,089 file-copies
+        new   whole repository:                        452.9 MiB /  48,721 file-copies
+
+    -- a 5.20x amplification removed. (A subtree copy with NO ignore at all
+    reads 2321.6 MiB / 227,500 and 446.7 MiB / 48,116; the small differences
+    are the ``_VERIFY_COPY_IGNORE`` exclusions -- ``env`` and ``.claude``
+    directories and ``.env.*`` files that live inside ``node_modules``.)
+
+    The 500 MiB copy cap NEVER FIRED. Its measure is
+    ``sum(f.stat().st_size for f in node_modules.rglob("*") if f.is_file())``
+    = 468,446,350 bytes = 446.7 MiB against a 500 MiB (524,288,000 byte)
+    cap, so the gate logged "node_modules will be copied" and PROCEEDED.
+    ``Path.rglob`` does not descend into directory symlinks, so pnpm's
+    ``node_modules/<pkg> -> .pnpm/...`` links are never counted. The defect
+    was a cap whose MEASURE is ~5.2x weaker than the copy cost it claims to
+    bound -- a fail-open guard, not a veto. What was excessive was the COPY
+    cost (5.2x), which is what this change removes; the threshold is
+    unchanged (bead ``school-core-sc1m`` tracks the stale measure).
+
+    Isolation inside ``node_modules``: a preserved link is copied VERBATIM, so
+    a RELATIVE link resolves inside the scratch copy and a verify command
+    writing through it lands in the scratch ``.pnpm``, never in the shared
+    clone. An ABSOLUTE link would still point back at the source, so
+    ``_reject_absolute_symlinks_under`` rejects it outright -- absolute links
+    under ``node_modules`` are refused, not sanitised.
     """
     _validate_copy_symlinks(repo_path)
-    return shutil.copytree(
+    repo_path = Path(repo_path)
+    work = Path(work)
+
+    node_modules_dirs = _node_modules_dirs(repo_path)
+
+    # Scan for absolute links BEFORE copying anything: an unsafe tree must be
+    # refused without first spending the copy, and the refusal must happen
+    # before a link that reaches back into the source is ever written to disk.
+    for node_modules in node_modules_dirs:
+        _reject_absolute_symlinks_under(node_modules)
+
+    excluded = {os.path.normpath(os.fspath(path)) for path in node_modules_dirs}
+
+    def _ignore(src, names):
+        """_VERIFY_COPY_IGNORE, plus the dependency trees (pass 2's job).
+
+        ``_VERIFY_COPY_IGNORE`` is a ``shutil.ignore_patterns`` CALLABLE and
+        is left untouched -- other tests assert on what it ignores. The
+        wrapper only ADDS the ``node_modules`` directories that pass 2 copies
+        with symlinks preserved. Anything else (including a NESTED
+        ``node_modules`` that belongs to an outer dependency tree) stays
+        exactly as the historical copy left it.
+        """
+        ignored = set(_VERIFY_COPY_IGNORE(src, names))
+        for name in names:
+            candidate = os.path.normpath(os.path.join(os.fspath(src), name))
+            if candidate in excluded:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(
         repo_path,
         work,
-        ignore=_VERIFY_COPY_IGNORE,
-        symlinks=True,
+        ignore=_ignore,
+        symlinks=False,
         copy_function=copy_function,
     )
+
+    for node_modules in node_modules_dirs:
+        shutil.copytree(
+            node_modules,
+            work / node_modules.relative_to(repo_path),
+            ignore=_VERIFY_COPY_IGNORE,
+            symlinks=True,
+            copy_function=copy_function,
+        )
+    return work
 
 
 def scratch_base_path() -> Path:
@@ -544,14 +718,27 @@ def run_verify_gate(
             return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
 
         if _has_node_modules(repo_path):
-            node_modules = repo_path / "node_modules"
-            size = sum(file.stat().st_size for file in node_modules.rglob("*") if file.is_file())
+            size = _node_modules_measure(repo_path)
             if size < 500 * 1024 * 1024:
-                sys.stderr.write(f"[verify_gate] node_modules will be copied ({size / 1024 / 1024:.1f}MB)\n")
+                sys.stderr.write(
+                    f"[verify_gate] node_modules will be copied ({size / 1024 / 1024:.1f} MiB)\n"
+                )
             else:
-                return _skipped_verdict("(node_modules)", "Dependencies exceed the 500MB isolated-copy limit.")
+                return _skipped_verdict(
+                    "(node_modules)",
+                    "Dependencies exceed the 500 MiB isolated-copy limit (500MB).",
+                )
 
-        _copy_repo_to_scratch(repo_path, work, copy_function=copy_file)
+        try:
+            _copy_repo_to_scratch(repo_path, work, copy_function=copy_file)
+        except UnsafeDependencyTree as exc:
+            # A dependency tree contains an ABSOLUTE link that would keep
+            # pointing at the shared cached clone. Fail CLOSED: a visible
+            # skipped verification, never a copy that reaches back into the
+            # source. Only this specific condition is downgraded -- an
+            # unrelated copy failure (disk full, permissions) must keep
+            # propagating so it surfaces as a gate ERROR, not a soft skip.
+            return _skipped_verdict("(copy)", f"Unsafe dependency tree: {exc}")
         # TOCTOU fix: verify hashes on copied files, not before copy.
         # A candidate could modify files between the pre-copy hash check
         # and the actual copy. Re-verify on the copied files.
