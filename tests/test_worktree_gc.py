@@ -367,3 +367,84 @@ class TestHungProbe:
         assert "timed out" in r.stderr
         assert "unlaunchable" not in r.stderr, (
             "a timeout is not an unlaunchable binary — they need different words")
+
+    def test_a_timeout_and_a_missing_binary_do_not_share_a_returncode(self):
+        """Two different diagnoses must not collapse into one signal."""
+        import src.tools.worktree_gc as gc
+
+        timed_out = gc._run(["sleep", "30"], timeout=0.5)
+        unlaunchable = gc._run(["/nonexistent/binary-xyz"])
+        assert timed_out.returncode == gc.RETURNCODE_TIMEOUT
+        assert unlaunchable.returncode == gc.RETURNCODE_UNLAUNCHABLE
+        assert timed_out.returncode != unlaunchable.returncode
+        # both must still be non-zero, or gather_facts would treat them as success
+        assert timed_out.returncode != 0 and unlaunchable.returncode != 0
+
+    def test_mutating_git_calls_get_the_long_bound(self, tmp_path):
+        """MAJOR-1: `worktree remove`/`prune` MUTATE state. Killing one at the
+        PROBE bound leaves a PARTIALLY DELETED directory that git then reports
+        as dirty, so the janitor KEEPs that entry — possibly forever — which is
+        the exact rot this module exists to prevent. They must still be bounded
+        (an unbounded mutation re-creates the wedge), just not tightly.
+
+        This drives the REAL sweep call sites, not _run in isolation.
+        """
+        import src.tools.worktree_gc as gc
+
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        live = tmp_path / "wt"
+        live.mkdir()
+        (live / ".git").write_text("gitdir: /elsewhere\n")
+        gone = tmp_path / "gone"
+
+        listing = (
+            f"worktree {live}\nHEAD {'a' * 40}\nbranch refs/heads/feat\n\n"
+            f"worktree {gone}\nHEAD {'b' * 40}\n"
+            f"prunable gitdir file points to non-existent location\n\n"
+        )
+        seen = []
+
+        def recording_run(cmd, **kw):
+            seen.append((list(cmd), kw.get("timeout")))
+            if "worktree" in cmd and "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, listing, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        gc.sweep(repo, apply=True, min_age_hours=-1, run=recording_run)
+
+        mutations = [(c, t) for c, t in seen if "prune" in c or "remove" in c]
+        kinds = sorted({"prune" if "prune" in c else "remove" for c, _ in mutations})
+        assert kinds == ["prune", "remove"], (
+            f"sweep did not exercise both mutating calls (got {kinds}); "
+            f"this test would then pass without pinning anything")
+        for c, t in mutations:
+            assert t == gc.MUTATION_TIMEOUT_SECONDS, (
+                f"{c} got bound {t}, not the mutation bound")
+        assert gc.MUTATION_TIMEOUT_SECONDS > gc.PROBE_TIMEOUT_SECONDS
+
+    def test_our_own_kill_is_not_logged_as_a_git_refusal(self, tmp_path):
+        """A removal WE killed must not read as 'git refused' — that was the
+        whole point of separating the diagnoses."""
+        import src.tools.worktree_gc as gc
+
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        live = tmp_path / "wt"
+        live.mkdir()
+        (live / ".git").write_text("gitdir: /elsewhere\n")
+        listing = f"worktree {live}\nHEAD {'a' * 40}\nbranch refs/heads/feat\n\n"
+
+        def killed_run(cmd, **kw):
+            if "worktree" in cmd and "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, listing, "")
+            if "remove" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, gc.RETURNCODE_TIMEOUT, "", "timed out after 900.0s")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        result = gc.sweep(repo, apply=True, min_age_hours=-1, run=killed_run)
+        joined = " | ".join(result.errors)
+        assert "KILLED by our own" in joined, joined
+        assert "refused" not in joined, (
+            "our own kill must not be reported as a git refusal: " + joined)

@@ -179,27 +179,50 @@ def decide(
 #: log line for 70h.
 PROBE_TIMEOUT_SECONDS = 60.0
 
+#: MUTATING git calls get a much longer bound — and still have one.
+#: `git worktree remove` deletes the working tree before the admin dir, and a
+#: large tree can legitimately take minutes (a `cp -R` of the same node_modules
+#: measured 277s). Killing it at the PROBE bound leaves a PARTIALLY DELETED
+#: directory that git then reports as dirty, so the janitor KEEPs that entry —
+#: possibly forever — the exact rot this module exists to prevent. Leaving it
+#: unbounded would re-create the wedge, so it is bounded, just not tightly.
+MUTATION_TIMEOUT_SECONDS = 900.0
+
+#: Sentinel returncodes. subprocess never returns these, so they name OUR
+#: failure modes instead of borrowing the child's — a timeout and a missing
+#: binary are different diagnoses and must not share a word.
+RETURNCODE_UNLAUNCHABLE = -1
+RETURNCODE_TIMEOUT = -2
+
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     """Run a command; an unlaunchable binary OR a hung command degrades to a
     failed result so callers hit their fail-closed paths instead of the sweep
     crashing or hanging forever.
 
-    Every probe in this module goes through here — sweep, gather_facts and
-    live_cwds all default to it — so one bound covers all of them.
+    Every git call in this module goes through here — sweep, gather_facts and
+    live_cwds all default to it. The DEFAULT bound is for READ-ONLY probes;
+    the two mutating calls (worktree prune/remove) pass
+    MUTATION_TIMEOUT_SECONDS explicitly, because killing a removal mid-delete
+    is its own hazard.
     """
     if kw.get("timeout") is None:
         kw["timeout"] = PROBE_TIMEOUT_SECONDS
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired as e:
-        # subprocess.run kills the child on timeout, so the probe is bounded
-        # AND leaves no orphan holding a worktree's index lock. TimeoutExpired
-        # is a SubprocessError subclass, so it MUST be caught before it — and
-        # it needs its own wording: a timeout is not a missing binary.
-        return subprocess.CompletedProcess(cmd, -1, "", f"timed out after {e.timeout}s")
+        # TimeoutExpired is a SubprocessError subclass, so it MUST be caught
+        # before the generic handler. The bound stops the WEDGE — it does NOT
+        # guarantee a clean process tree: subprocess.run kills the DIRECT child
+        # only (SIGKILL, no process group), so a grandchild can survive, and a
+        # killed git does not remove an index.lock file it created. Measured
+        # 2026-12-31: `_run(["/bin/sh","-c","sleep 31 & sleep 31"], timeout=1)`
+        # returned rc -1 yet left 2 surviving sleeps.
+        return subprocess.CompletedProcess(
+            cmd, RETURNCODE_TIMEOUT, "", f"timed out after {e.timeout}s")
     except (OSError, subprocess.SubprocessError) as e:
-        return subprocess.CompletedProcess(cmd, -1, "", f"unlaunchable: {e}")
+        return subprocess.CompletedProcess(
+            cmd, RETURNCODE_UNLAUNCHABLE, "", f"unlaunchable: {e}")
 
 
 def gather_facts(
@@ -338,15 +361,33 @@ def sweep(
     if apply:
         for path, action, _ in result.decisions:
             if action == ACTION_PRUNE:
-                r = run(["git", "-C", str(repo), "worktree", "prune"])
-                if r.returncode != 0:
+                r = run(["git", "-C", str(repo), "worktree", "prune"],
+                        timeout=MUTATION_TIMEOUT_SECONDS)
+                if r.returncode == RETURNCODE_TIMEOUT:
+                    result.errors.append(
+                        f"prune KILLED by our own {MUTATION_TIMEOUT_SECONDS:g}s "
+                        f"bound: {r.stderr.strip()} — stale registrations NOT cleared"
+                    )
+                elif r.returncode != 0:
                     result.errors.append(f"prune failed: {r.stderr.strip()}")
                 break  # one prune clears all stale entries
         for path, action, _ in result.decisions:
             if action != ACTION_REMOVE:
                 continue
-            r = run(["git", "-C", str(repo), "worktree", "remove", path])
-            if r.returncode != 0:
+            r = run(["git", "-C", str(repo), "worktree", "remove", path],
+                    timeout=MUTATION_TIMEOUT_SECONDS)
+            if r.returncode == RETURNCODE_TIMEOUT:
+                # Our OWN bound killed a removal mid-delete. `git worktree
+                # remove` deletes the working tree before the admin dir, so the
+                # directory may be PARTIALLY DELETED and will then read as
+                # dirty — the entry is KEPT, possibly forever. Surface it as
+                # our kill, not as a git refusal.
+                result.errors.append(
+                    f"remove KILLED by our own {MUTATION_TIMEOUT_SECONDS:g}s bound "
+                    f"on {path}: {r.stderr.strip()} — directory may be PARTIALLY "
+                    f"DELETED and will read as dirty; KEPT (no force)"
+                )
+            elif r.returncode != 0:
                 # race (went dirty since classification) or git refusal — keep, never force
                 result.errors.append(
                     f"remove refused {path}: {r.stderr.strip()} — KEPT (no force)"
