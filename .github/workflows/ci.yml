@@ -171,7 +171,7 @@ jobs:
         run: |-
           orca status --json | head -c 200
           echo
-          curl -sf -H "Authorization: Bearer ${OMNI...KEY}" \
+          curl -sf -H "Authorization: Bearer ${OMNIROUTE_API_KEY}" \
             http://localhost:20128/v1/models >/dev/null && echo "gateway OK"
       - name: Run live-Orca + OmniRoute integration tests
         run: .venv/bin/python -m pytest -m live tests/test_orca_execution.py -v
