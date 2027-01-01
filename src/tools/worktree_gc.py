@@ -170,11 +170,34 @@ def decide(
 
 # ── Fact gathering (git + os) ────────────────────────────────────────────────
 
+#: Upper bound on a single probe. A hang is not a failure — it is the ABSENCE of
+#: an answer — and this module's contract is that every unverifiable condition
+#: fails CLOSED to KEEP. Unbounded, one stuck `git status` wedges the whole
+#: janitor forever, because launchd's StartCalendarInterval never respawns a
+#: process that never exits. Measured 2026-12-31: the hourly agent was wedged
+#: 2d21h with 0.09s of CPU on a `git status --porcelain` child, and wrote no
+#: log line for 70h.
+PROBE_TIMEOUT_SECONDS = 60.0
+
+
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    """Run a command; an unlaunchable binary degrades to a failed result so
-    callers hit their fail-closed paths instead of the sweep crashing."""
+    """Run a command; an unlaunchable binary OR a hung command degrades to a
+    failed result so callers hit their fail-closed paths instead of the sweep
+    crashing or hanging forever.
+
+    Every probe in this module goes through here — sweep, gather_facts and
+    live_cwds all default to it — so one bound covers all of them.
+    """
+    if kw.get("timeout") is None:
+        kw["timeout"] = PROBE_TIMEOUT_SECONDS
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    except subprocess.TimeoutExpired as e:
+        # subprocess.run kills the child on timeout, so the probe is bounded
+        # AND leaves no orphan holding a worktree's index lock. TimeoutExpired
+        # is a SubprocessError subclass, so it MUST be caught before it — and
+        # it needs its own wording: a timeout is not a missing binary.
+        return subprocess.CompletedProcess(cmd, -1, "", f"timed out after {e.timeout}s")
     except (OSError, subprocess.SubprocessError) as e:
         return subprocess.CompletedProcess(cmd, -1, "", f"unlaunchable: {e}")
 

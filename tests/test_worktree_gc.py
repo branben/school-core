@@ -283,3 +283,87 @@ class TestUnlaunchableBinaries:
             tmp_path / "repo", WorktreeEntry(path=str(wt)),
             now=0, live_paths=set(), run=fake)
         assert facts["git_ok"] is False
+
+
+class TestHungProbe:
+    """A probe that never returns must degrade to KEEP, not wedge the sweep.
+
+    Measured 2026-12-31: the hourly worktree-gc LaunchAgent was wedged 2d21h
+    with 0.09s of CPU, blocked on a `git status --porcelain` child, and wrote no
+    log line for 70h — because _run had no timeout and launchd's
+    StartCalendarInterval never respawns a process that never exits. A hang is
+    not a failure: it is the ABSENCE of an answer, so without a bound this
+    module's documented "every unverifiable condition fails CLOSED to KEEP"
+    contract cannot be honoured.
+    """
+
+    def test_hung_git_status_fails_closed_to_keep(self, tmp_path, monkeypatch):
+        """END-TO-END: a `git status` that never returns → git_ok False → KEEP.
+
+        Uses a real `git` stub that hangs, so the whole _run → gather_facts →
+        decide chain runs against a genuinely hung probe, with NO timeout
+        injected by the caller — the bound must come from _run itself.
+        """
+        import os
+        import src.tools.worktree_gc as gc
+
+        # Shrink the module's default bound so the test is fast. raising=False
+        # so an UNPATCHED module fails on the assertion, not on the fixture.
+        monkeypatch.setattr(gc, "PROBE_TIMEOUT_SECONDS", 2, raising=False)
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        fake_git = bin_dir / "git"
+        fake_git.write_text("#!/bin/sh\nsleep 5\n")
+        fake_git.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(bin_dir) + os.pathsep + old_path
+        try:
+            wt = tmp_path / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text("gitdir: /elsewhere\n")
+
+            facts = gc.gather_facts(
+                tmp_path / "repo", WorktreeEntry(path=str(wt)),
+                now=0, live_paths=set())
+            assert facts["git_ok"] is False, (
+                "a hung git status must read as a FAILED probe, not a clean one")
+            action, reason = gc.decide(
+                WorktreeEntry(path=str(wt)),
+                is_main=False, dirty=facts["dirty"], merged=facts["merged"],
+                age_hours=facts["age_hours"], active=facts["active"],
+                git_ok=facts["git_ok"])
+            assert action == ACTION_KEEP
+            assert "fail closed" in reason
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_every_probe_gets_a_bound_by_default(self, monkeypatch):
+        """No probe may run unbounded — the default must be present and finite."""
+        import src.tools.worktree_gc as gc
+
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["timeout"] = kw.get("timeout")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(gc.subprocess, "run", fake_run)
+        gc._run(["git", "status"])
+        assert seen["timeout"] is not None, "probe ran unbounded"
+        assert seen["timeout"] == gc.PROBE_TIMEOUT_SECONDS
+        assert seen["timeout"] > 0
+
+    def test_a_hung_command_is_bounded_and_its_child_killed(self):
+        """A real hang, really bounded: `sleep 30` must not take 30s."""
+        import time as _t
+        import src.tools.worktree_gc as gc
+
+        started = _t.time()
+        r = gc._run(["sleep", "30"], timeout=0.5)
+        elapsed = _t.time() - started
+        assert elapsed < 10, f"probe was not bounded (took {elapsed:.1f}s)"
+        assert r.returncode != 0
+        assert "timed out" in r.stderr
+        assert "unlaunchable" not in r.stderr, (
+            "a timeout is not an unlaunchable binary — they need different words")
