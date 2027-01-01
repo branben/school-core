@@ -14,6 +14,10 @@
             launchctl bootstrap gui/$(id -u) \
               ~/Library/LaunchAgents/com.school-core.worktree-gc.plist
   Status:   launchctl print gui/$(id -u)/com.school-core.worktree-gc | grep -E 'state|last exit'
+  Dry-run:  /opt/homebrew/bin/python3.14 \
+              /Users/brandonbennett/school-core-runtime/src/tools/worktree_gc.py \
+              --repos /Users/brandonbennett/school-core
+            (no --apply: the dry run is the default)
 
   The interpreter and the script path must NOT point at
   /Users/brandonbennett/school-core. That checkout is diverged from
