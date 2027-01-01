@@ -272,12 +272,27 @@ def _copy_repo_to_scratch(
     *,
     copy_function=shutil.copy2,
 ) -> Path:
-    """Validate symlinks, then copy the repository with gate exclusions."""
+    """Validate symlinks, then copy the repository with gate exclusions.
+
+    ``symlinks=True`` is load-bearing, not cosmetic. A pnpm ``node_modules`` is
+    mostly RELATIVE symlinks into ``.pnpm/``, many resolving to the SAME payload.
+    Following them re-reads that payload once per link -- measured on
+    sound-royale-ny: 2321.6 MB read / 227,500 file-copies for a 446.7 MB tree, a
+    5.20x amplification. That is what pushed the copy past the 500 MB cap and made
+    the gate SKIP on every pnpm repo (and ``verification_skipped`` is a blocking
+    class). Preserving them reads each payload once: 446.7 MB / 48,116 files.
+
+    Isolation is unchanged. The links are relative, so the copy is self-contained
+    and a verify command writing through one lands in the scratch ``.pnpm``, never
+    in the shared clone -- and ``_validate_copy_symlinks`` has already rejected any
+    link whose target escapes the repo root.
+    """
     _validate_copy_symlinks(repo_path)
     return shutil.copytree(
         repo_path,
         work,
         ignore=_VERIFY_COPY_IGNORE,
+        symlinks=True,
         copy_function=copy_function,
     )
 
