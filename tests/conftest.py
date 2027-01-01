@@ -168,6 +168,30 @@ def disable_live_vault(monkeypatch):
     monkeypatch.delenv("OBSIDIAN_SOCKS5", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def isolate_fleet_ledger(tmp_path, monkeypatch):
+    """Redirect the relay's fleet-health ledger to a temp file.
+
+    `omni_relay._exchange` reports an observed model retirement to
+    `~/.hermes/fleet/model-probe.json` -- the operator's REAL ledger, which
+    drives live pool selection (`src/crew/executor.py:106-108`). Hermetic tests
+    drive that production path, so without this a test run could retire a real
+    model slug for the crew.
+
+    Same rule as `isolate_data_dirs`: a test run must never write the live
+    state. Tests that assert on the ledger set the path themselves; their
+    `setattr` runs after this fixture and wins.
+    """
+    import src.tools.omni_relay as omni_relay
+
+    monkeypatch.setattr(
+        omni_relay,
+        "_FLEET_LEDGER_PATH",
+        str(tmp_path / "fleet" / "model-probe.json"),
+        raising=True,
+    )
+
+
 def _model_gateway_ports() -> set:
     """Ports that carry the model gateway: the default AND any env override.
 
