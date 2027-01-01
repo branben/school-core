@@ -341,9 +341,27 @@ def inner_loop(files: list[str], repo_root: Path | None = None) -> tuple[list[Ch
         )
         guards.append(Check("changed tests pass", passed, summary))
     else:
-        guards.append(
-            Check("changed tests pass", False, "no test files changed in this PR")
-        )
+        # Two different situations, two different reports (school-core-3vs0).
+        #   source changed, no test changed -> a real gap, FAIL
+        #   neither changed                   -> there is no test to run, so
+        #                                       nothing ran and nothing failed;
+        #                                       reporting FAIL here trains the
+        #                                       reader to ignore FAIL. The guard
+        #                                       that matters for source changes
+        #                                       is the one below (src_files and
+        #                                       not test_files).
+        if src_files:
+            guards.append(
+                Check("changed tests pass", False, "no test files changed in this PR")
+            )
+        else:
+            guards.append(
+                Check(
+                    "changed tests pass",
+                    True,
+                    "no source or test files changed in this PR — nothing to run",
+                )
+            )
 
     if src_files:
         guards.append(
