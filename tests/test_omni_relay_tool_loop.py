@@ -28,6 +28,7 @@ import pytest
 
 from src.tools.omni_relay import OmniRouteTransport, TransportError
 from src.tools.omni_relay_tools import ToolRegistry
+from src.crew.tool_metrics import ToolCallMetrics
 
 
 class FakeUpstream:
@@ -264,3 +265,68 @@ def test_blank_prompt_rejected_before_any_socket(tmp_path):
     with pytest.raises(TransportError):
         t.complete_with_tools("   ", ToolRegistry(root=tmp_path))
     assert up.bodies == []
+
+
+# --- the tool-call SEQUENCE (school-core-1vlj) ------------------------------
+
+
+def test_tool_names_are_recorded_in_call_order(tmp_path):
+    """The name extraction already runs for the read flag; the ordered
+    sequence must come from that SAME parse. Order is the observable -- a
+    boolean cannot say a read preceded a write."""
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "f.py"}),
+        _wants_tool("c2", "list_dir", {"path": "."}),
+        _answers("done"),
+    ])
+    t = _transport(up)
+    m = ToolCallMetrics()
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path), metrics=m)
+
+    assert m.tools_used == ["read_file", "list_dir"]
+    # One entry per call: the sequence is the same length as the count, so a
+    # reader can zip them without a second lookup.
+    assert len(m.tools_used) == m.tool_calls == 2
+    # The transport's own last-call view mirrors the sink, for a caller that
+    # did not build one.
+    assert t.last_tools_used == ["read_file", "list_dir"]
+
+
+def test_a_write_the_registry_refuses_is_still_recorded_as_a_write_attempt(
+        tmp_path):
+    """The record says what the model REACHED FOR, in order. Whether the
+    registry served it is a separate fact, visible in the tool-role results.
+    Enforcement asks "did it reach for a write before reading", so the
+    request -- not the outcome -- is the right granularity."""
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "apply_patch", {"path": "f.py", "content": "y = 2\n"}),
+        _answers("could not write"),
+    ])
+    t = _transport(up)
+    m = ToolCallMetrics()
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path), metrics=m)
+
+    assert m.tools_used == ["apply_patch"]
+    assert m.read_tools_used is False
+
+
+def test_the_sequence_does_not_accumulate_across_calls_on_one_transport(tmp_path):
+    """One transport serves every phase of a run. A stale sequence would let
+    phase N's record claim phase N-1's reads."""
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "f.py"}),
+        _answers("one"),
+        _answers("two"),
+    ])
+    t = _transport(up)
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path))
+    assert t.last_tools_used == ["read_file"]
+
+    t.complete_with_tools("go again", ToolRegistry(root=tmp_path))
+    assert t.last_tools_used == []

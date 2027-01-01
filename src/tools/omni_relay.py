@@ -396,6 +396,10 @@ class OmniRouteTransport:
         #: Tool usage tracking for the last complete_with_tools call.
         self.last_tool_calls_made: int = 0
         self.last_read_tools_used: bool = False
+        #: Tool names in call order for the last call, one entry per call.
+        #: The ORDERED companion to `last_read_tools_used`: a boolean
+        #: cannot say a read preceded a write (school-core-1vlj).
+        self.last_tools_used: list[str] = []
         #: True when the last call's answer came from the forced-text turn
         #: (the tool budget was spent and the model was asked to answer with
         #: no tools advertised). A rescued answer is still an answer, but it
@@ -420,6 +424,7 @@ class OmniRouteTransport:
             "usage": self.last_usage,
             "tool_calls_made": self.last_tool_calls_made,
             "read_tools_used": self.last_read_tools_used,
+            "tools_used": self.last_tools_used,
         })
 
     def _open(self, req: urllib.request.Request, timeout: float):
@@ -585,12 +590,15 @@ class OmniRouteTransport:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        # Reset tool usage tracking for this call. These two fields stay for the
+        # Reset tool usage tracking for this call. These fields stay for the
         # `evidence` snapshot, but they are shared by every call on this
         # transport - a reader that needs ITS OWN call's numbers reads
-        # `metrics` instead (school-core-fosu).
+        # `metrics` instead (school-core-fosu). The sequence is REASSIGNED,
+        # never cleared in place: a caller that captured the previous call's
+        # list must keep its own snapshot (school-core-1vlj).
         self.last_tool_calls_made = 0
         self.last_read_tools_used = False
+        self.last_tools_used = []
         self.last_budget_fallback = False
         if metrics is not None:
             # Claim the sink on ENTRY, not on exit. A call that raises has still
@@ -599,6 +607,7 @@ class OmniRouteTransport:
             metrics.recorded = True
             metrics.tool_calls = 0
             metrics.read_tools_used = False
+            metrics.tools_used = []
             metrics.budget_fallback = False
             # The model is pinned on this transport, so it is known on ENTRY:
             # a failed phase can name the model that failed (school-core-smt3).
@@ -680,6 +689,22 @@ class OmniRouteTransport:
             for c in calls:
                 fn = c.get("function", {}) if isinstance(c, dict) else {}
                 name = fn.get("name", "") if isinstance(fn, dict) else ""
+                # Record the name in CALL ORDER, from this same parse. A
+                # second parse is how the flag and the sequence would
+                # drift, and order is the observable a boolean cannot
+                # carry (school-core-1vlj).
+                #
+                # This runs BEFORE `tools.turn` serves the calls, so what
+                # is recorded is what the model REACHED FOR: a call the
+                # registry then refuses is still an attempt. "Did it reach
+                # for a write before reading" is a question about the
+                # attempt; whether the call was served is a separate fact,
+                # visible in the tool-role results.
+                #
+                # One entry per call, so len(tools_used) == tool_calls.
+                self.last_tools_used.append(name)
+                if metrics is not None:
+                    metrics.tools_used.append(name)
                 if name in ("read_file", "search", "list_dir"):
                     self.last_read_tools_used = True
                     if metrics is not None:

@@ -24,7 +24,7 @@ reports a lie.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -37,6 +37,18 @@ class ToolCallMetrics:
     recorded: bool = False
     tool_calls: int = 0
     read_tools_used: bool = False
+    #: Tool names in CALL ORDER for this call, exactly as the transport saw
+    #: them. One entry per call, so ``len(tools_used) == tool_calls``; an
+    #: entry is ``""`` only when the upstream sent a call with no name.
+    #: Empty means no tool was called - "nothing was recorded" is
+    #: ``recorded``'s job, not this field's.
+    #:
+    #: This is the ORDERED companion to ``read_tools_used``. A boolean can
+    #: say a read tool was used; it cannot say the read came BEFORE a write,
+    #: and "did it inspect before it acted" is a question about order. With
+    #: only the boolean the system cannot STATE "wrote without reading", so
+    #: an enforcement check would have nothing to read (school-core-1vlj).
+    tools_used: list[str] = field(default_factory=list)
     #: The model the transport actually served this call with. Written by the
     #: transport, so a caller that did not build the transport can still name
     #: the model in a FAILED phase's record (school-core-smt3). Empty means

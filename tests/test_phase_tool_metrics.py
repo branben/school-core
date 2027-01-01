@@ -8,6 +8,10 @@ the transport's counter, so a run record understated its own traffic.
 These are hermetic (no network): the model seam is monkeypatched, and the
 transport is a stub carrying the same attributes the real
 OmniRouteTransport exposes.
+
+`tools_used` is the ORDERED companion to the two counts: a boolean can say a
+read tool was used but not that it was used BEFORE a write, and order is the
+question "did it inspect before it acted" asks (school-core-1vlj).
 """
 from __future__ import annotations
 
@@ -19,19 +23,23 @@ from src.crew.run_record import RunRecorder
 class _StubTransport:
     """Stands in for OmniRouteTransport: same counter attributes."""
 
-    def __init__(self, *, tool_calls: int = 0, read_tools: bool = False) -> None:
+    def __init__(self, *, tool_calls: int = 0, read_tools: bool = False,
+                 tools_used: list[str] | None = None) -> None:
         self.model = "stub/model"
         self.last_tool_calls_made = tool_calls
         self.last_read_tools_used = read_tools
+        self.last_tools_used = list(tools_used or [])
 
 
-def _fake_call_model_making(*, tool_calls: int, read_tools: bool):
+def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
+                            tools_used: list[str] | None = None):
     """A model seam that simulates `complete_with_tools` traffic."""
 
     def _call(agent_name, prompt, *, transport=None, **kwargs):
         if transport is not None:
             transport.last_tool_calls_made = tool_calls
             transport.last_read_tools_used = read_tools
+            transport.last_tools_used = list(tools_used or [])
         return "Applied the change. " + "x" * 40
 
     return _call
@@ -103,3 +111,91 @@ def test_no_transport_reports_zero(tmp_path, monkeypatch):
 
     assert res.success is True
     assert res.tool_calls_made == 0
+
+
+# --- the tool-call SEQUENCE, not just the counts (school-core-1vlj) --------
+
+
+def test_run_record_carries_the_tool_call_sequence_in_order(tmp_path, monkeypatch):
+    """The record must name the tools the phase called, in the order it
+    called them. `tool_calls == 2` and `read_tools_used is True` cannot
+    distinguish a read-then-write from a write-then-read, and the rule
+    "read before you implement" is exactly that distinction."""
+    transport = _StubTransport()
+    monkeypatch.setattr(
+        executor,
+        "call_model",
+        _fake_call_model_making(
+            tool_calls=2, read_tools=True,
+            tools_used=["read_file", "apply_patch"],
+        ),
+    )
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    orch.run_phase("implement", "do the thing")
+
+    assert recorder.current.phases[0].tools_used == ["read_file", "apply_patch"]
+
+
+def test_a_write_first_sequence_is_a_different_record_than_a_read_first_one(
+        tmp_path, monkeypatch):
+    """Same counts, same read flag, different order -- and the record must
+    tell them apart. This is the whole point of carrying the sequence: if
+    these two produce an identical record, the field adds nothing."""
+    def _record_for(sequence):
+        transport = _StubTransport()
+        monkeypatch.setattr(
+            executor,
+            "call_model",
+            _fake_call_model_making(
+                tool_calls=len(sequence), read_tools="read_file" in sequence,
+                tools_used=sequence),
+        )
+        recorder = RunRecorder(output_dir=tmp_path / f"rr-{len(sequence)}")
+        orch = PhaseOrchestrator(
+            transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+        orch.start_run(bead_id="t")
+        orch.run_phase("implement", "do the thing")
+        return recorder.current.phases[0]
+
+    read_first = _record_for(["read_file", "apply_patch"])
+    write_first = _record_for(["apply_patch", "read_file"])
+
+    # The two counts agree; only the sequence differs.
+    assert read_first.tool_calls == write_first.tool_calls == 2
+    assert read_first.read_tools_used == write_first.read_tools_used is True
+    assert read_first.tools_used != write_first.tools_used
+
+
+def test_a_phase_that_makes_no_tool_calls_reports_an_empty_sequence(
+        tmp_path, monkeypatch):
+    """Same stale-value guard as the count: a phase that never reached a
+    transport must report an empty sequence, not the previous phase's."""
+    transport = _StubTransport(
+        tool_calls=7, read_tools=True, tools_used=["read_file"])
+    monkeypatch.setattr(executor, "call_model", _fake_call_model_using_no_tools())
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    res = orch.run_phase("prime", "read the repo")
+
+    assert res.success is True
+    assert recorder.current.phases[0].tools_used == []
+
+
+def test_the_record_holds_a_snapshot_not_the_live_list(tmp_path):
+    """The transport reuses ONE list across calls. If the record aliased it,
+    a later phase would silently rewrite an earlier phase's evidence."""
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    recorder.start_run(bead_id="t")
+    live = ["read_file"]
+
+    record = recorder.record_phase("implement", tools_used=live)
+
+    live.append("apply_patch")
+    assert record.tools_used == ["read_file"]

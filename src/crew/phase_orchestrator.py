@@ -110,6 +110,10 @@ class PhaseOrchestrator:
                 try:
                     self.transport.last_tool_calls_made = 0
                     self.transport.last_read_tools_used = False
+                    # Reassigned, never cleared in place: a run record
+                    # that captured the previous phase's sequence holds
+                    # its own copy (school-core-1vlj).
+                    self.transport.last_tools_used = []
                     # `last_usage` is written by the transport on every
                     # exchange and SURVIVES across calls on a reused transport,
                     # so the failure path's fallback below would re-report the
@@ -135,7 +139,8 @@ class PhaseOrchestrator:
                 )
                 dur = time.monotonic() - start
                 tokens = max(1, len(str(out)) // 4)
-                tool_calls, read_tools_used = self._phase_tool_metrics(metrics)
+                (tool_calls, read_tools_used,
+                 tools_used) = self._phase_tool_metrics(metrics)
                 self.budget.charge(phase, tokens)
                 self.recorder.record_phase(
                     phase,
@@ -145,6 +150,7 @@ class PhaseOrchestrator:
                     tokens_out=tokens,
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
+                    tools_used=tools_used,
                     success=True,
                     duration_seconds=dur,
                     budget_fallback=bool(
@@ -164,7 +170,8 @@ class PhaseOrchestrator:
                 # raises mid-transport has still served several tool calls
                 # (school-core-as12). Recording 0 understates precisely the runs
                 # whose traffic matters most for diagnosis.
-                tool_calls, read_tools_used = self._phase_tool_metrics(metrics)
+                (tool_calls, read_tools_used,
+                 tools_used) = self._phase_tool_metrics(metrics)
                 # The failed phase must also say WHICH model failed and what it
                 # cost. `model_used` was written only on the success path, so
                 # every failure in every run record was blank - and a blank
@@ -194,6 +201,7 @@ class PhaseOrchestrator:
                     tokens_out=tokens_out,
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
+                    tools_used=tools_used,
                 )
                 # Build the failed result HERE, where the counters are known,
                 # and RETURN it. The retry loop constructs its own failure
@@ -226,8 +234,10 @@ class PhaseOrchestrator:
         self.results[phase] = result
         return result
 
-    def _phase_tool_metrics(self, metrics: ToolCallMetrics) -> tuple[int, bool]:
-        """The tool-call count for the call that just ran.
+    def _phase_tool_metrics(
+        self, metrics: ToolCallMetrics
+    ) -> tuple[int, bool, list[str]]:
+        """The tool-call count and call ORDER for the call that just ran.
 
         The per-call sink wins once a transport has written to it: it is the
         only source that survives both a raising call and a transport this
@@ -237,15 +247,22 @@ class PhaseOrchestrator:
         before the call, is then the fallback. Keeping both is deliberate: the
         sink is the authoritative reader, the attribute is the back-compat one,
         and ``recorded`` is what distinguishes them.
+
+        The sequence is returned as a COPY. The transport reuses ONE list
+        across every call it serves, so handing the live list to a run record
+        would let a later phase rewrite an earlier phase's evidence
+        (school-core-1vlj).
         """
         if metrics.recorded:
-            return metrics.tool_calls, metrics.read_tools_used
+            return (metrics.tool_calls, metrics.read_tools_used,
+                    list(metrics.tools_used))
         if self.transport is not None:
             return (
                 int(getattr(self.transport, "last_tool_calls_made", 0) or 0),
                 bool(getattr(self.transport, "last_read_tools_used", False)),
+                list(getattr(self.transport, "last_tools_used", []) or []),
             )
-        return 0, False
+        return 0, False, []
 
     def _evaluate_review(self, output: str) -> ReviewResult:
         if self.review_parser is not None:
