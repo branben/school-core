@@ -176,6 +176,15 @@ jobs:
       - name: Run live-Orca + OmniRoute integration tests
         run: .venv/bin/python -m pytest -m live tests/test_orca_execution.py -v
 
+      - name: Run the live golden path (the crew's real route)
+        # The six-phase golden path against the real gateway, on the route the
+        # CREW actually serves (SAFE_DEFAULT_COMBO). It used to pin a private
+        # slug that appears nowhere in src/, so a red run blamed a route the
+        # crew never serves while the route it does serve went unmeasured
+        # (school-core-ek0r). It is hermetic: it builds its own fixture repo
+        # under tmp_path, so it does not touch this checkout.
+        run: .venv/bin/python -m pytest -m live tests/test_live_golden_path.py -v
+
       - name: Reap teacher workspaces (cleanup)
         # Runs even if the integration job fails: a live-Orca test that boots a
         # teacher leaves a workspace registered in Orca with live login PTYs
