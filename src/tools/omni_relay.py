@@ -698,8 +698,17 @@ class OmniRouteTransport:
                 # is recorded is what the model REACHED FOR: a call the
                 # registry then refuses is still an attempt. "Did it reach
                 # for a write before reading" is a question about the
-                # attempt; whether the call was served is a separate fact,
-                # visible in the tool-role results.
+                # attempt.
+                #
+                # The served/refused OUTCOME is NOT on disk. The tool-role
+                # results are appended to a LOCAL `messages` list at :752 and
+                # discarded, and PhaseRecord has no field for them. So this
+                # field cannot certify that a read SUCCEEDED: a `read_file`
+                # on a path that does not exist sets `read_tools_used` and
+                # appends its name exactly the same (:708 is name-only). A
+                # gate built on this field alone FAILS OPEN on that case --
+                # it passes a phase that wrote after only a refused read.
+                # Record the per-call outcome FIRST, then the gate.
                 #
                 # One entry per call, so len(tools_used) == tool_calls.
                 self.last_tools_used.append(name)
