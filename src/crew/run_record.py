@@ -29,6 +29,11 @@ class PhaseRecord:
     cost_usd: float = 0.0
     tool_calls: int = 0
     read_tools_used: bool = False
+    #: Tool names in call order for this phase, one entry per tool call.
+    #: `read_tools_used` says a read tool was used; this says WHICH tools,
+    #: in what order, which is what "did it read before it wrote" needs
+    #: (school-core-1vlj).
+    tools_used: list[str] = field(default_factory=list)
     retries: int = 0
     success: bool = False
     failure_reason: str = ""
@@ -107,6 +112,7 @@ class RunRecorder:
         cost_usd: float = 0.0,
         tool_calls: int = 0,
         read_tools_used: bool = False,
+        tools_used: Optional[list[str]] = None,
         retries: int = 0,
         success: bool = False,
         failure_reason: str = "",
@@ -130,6 +136,10 @@ class RunRecorder:
             cost_usd=cost_usd,
             tool_calls=tool_calls,
             read_tools_used=read_tools_used,
+            # Copied, not aliased: the transport reuses one list across
+            # calls, so a record that held the live list would be rewritten
+            # by the next phase (school-core-1vlj).
+            tools_used=list(tools_used or []),
             retries=retries,
             success=success,
             failure_reason=failure_reason,
