@@ -3,18 +3,44 @@
 <plist version="1.0">
 <!--
   worktree GC — hourly janitor for stale git worktree rot.
-  Install:  cp scripts/com.school-core.worktree-gc.plist ~/Library/LaunchAgents/
-            launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.school-core.worktree-gc.plist
+
+  This now matches the agent deployed and verified on this machine on
+  2027-01-01, so the documented install step is idempotent — it reinstalls
+  exactly what is already running:
+
+  Install:  cp scripts/com.school-core.worktree-gc.plist \
+              ~/Library/LaunchAgents/com.school-core.worktree-gc.plist
+            launchctl bootout gui/$(id -u)/com.school-core.worktree-gc
+            launchctl bootstrap gui/$(id -u) \
+              ~/Library/LaunchAgents/com.school-core.worktree-gc.plist
   Status:   launchctl print gui/$(id -u)/com.school-core.worktree-gc | grep -E 'state|last exit'
-  Dry-run:  school-core/.venv/bin/python school-core/worktree_gc.py
+
+  The interpreter and the script path must NOT point at
+  /Users/brandonbennett/school-core. That checkout is diverged from
+  origin/main and holds uncommitted work; the janitor is meant to be
+  independent of it. worktree_gc.py imports only the stdlib (argparse, json,
+  os, subprocess, sys, time, dataclasses, pathlib, typing), so the system
+  interpreter is sufficient:
+
+    1. interpreter  .venv/bin/python -> /opt/homebrew/bin/python3.14
+    2. script path -> /Users/brandonbennett/school-core-runtime/src/tools/worktree_gc.py
+       (a clean clone. The code that runs is a PINNED deployment target —
+       update it deliberately rather than letting it drift.)
+
+  UNCHANGED, deliberately:
+    --repos /Users/brandonbennett/school-core  — this is the repo the janitor
+      SWEEPS. It must keep pointing at the real checkout, not the runtime
+      clone. The runtime clone is only where the CODE lives.
+    StandardOutPath / StandardErrorPath — keep the logs in the existing
+      ~/school-core/logs/ so history is continuous.
 -->
 <dict>
     <key>Label</key>
     <string>com.school-core.worktree-gc</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/brandonbennett/school-core/.venv/bin/python</string>
-        <string>/Users/brandonbennett/school-core/src/tools/worktree_gc.py</string>
+        <string>/opt/homebrew/bin/python3.14</string>
+        <string>/Users/brandonbennett/school-core-runtime/src/tools/worktree_gc.py</string>
         <string>--repos</string>
         <string>/Users/brandonbennett/school-core</string>
         <string>--apply</string>
