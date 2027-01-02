@@ -13,7 +13,7 @@ from src.crew.budget_envelope import BudgetEnvelope, BudgetExhausted
 from src.crew.retry_loop import RetryLoop, PhaseResult, RepairPrompt
 from src.crew.run_record import RunRecorder
 from src.crew.review_criteria import create_review_result, ReviewResult
-from src.crew.tool_metrics import ToolCallMetrics
+from src.crew.tool_metrics import ToolCallMetrics, phase_tool_metrics
 from src.crew import read_before_write
 
 
@@ -285,19 +285,7 @@ class PhaseOrchestrator:
         would let a later phase rewrite an earlier phase's evidence
         (school-core-1vlj).
         """
-        if metrics.recorded:
-            return (metrics.tool_calls, metrics.read_tools_used,
-                    list(metrics.tools_used),
-                    list(metrics.tool_outcomes))
-        if self.transport is not None:
-            last_tool_outcomes = getattr(self.transport, "last_tool_outcomes", None)
-            return (
-                int(getattr(self.transport, "last_tool_calls_made", 0) or 0),
-                bool(getattr(self.transport, "last_read_tools_used", False)),
-                list(getattr(self.transport, "last_tools_used", []) or []),
-                list(last_tool_outcomes) if last_tool_outcomes is not None else [],
-            )
-        return 0, False, [], []
+        return phase_tool_metrics(metrics, self.transport)
 
     def _evaluate_review(self, output: str) -> ReviewResult:
         if self.review_parser is not None:

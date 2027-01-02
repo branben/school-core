@@ -1225,7 +1225,21 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
         except Exception:
             pass
 
+    from src.crew.tool_metrics import ToolCallMetrics, phase_tool_metrics
+    from src.crew import read_before_write
+
+    # The per-call sink for THIS phase. The caller creates it, hands it down
+    # the call path, and reads back the traffic that belongs to this call.
+    # Without it the production path cannot see tool evidence at all: the
+    # transport is built UNDERNEATH `call_model`, so its counters belong to
+    # a caller nobody holds (school-core-fosu).
+    metrics_sink = ToolCallMetrics()
+
     def _phase_fn():
+        nonlocal metrics_sink
+        # Per-ATTEMPT sink: a retry must not be able to report the previous
+        # attempt's traffic.
+        metrics_sink = ToolCallMetrics()
         kwargs = {}
         if "system_prompt" in accepts:
             kwargs["system_prompt"] = system_prompt
@@ -1235,6 +1249,8 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
             kwargs["phase"] = phase
         if "root" in accepts:
             kwargs["root"] = root
+        if "metrics" in accepts:
+            kwargs["metrics"] = metrics_sink
         return call_model_fn(role, prompt, **kwargs)
 
     if retry is not None:
@@ -1251,15 +1267,47 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
     if output is not None:
         budget.charge(phase, max(1, len(str(output)) // 4))
 
-    # 4. Record the phase for observability.
+    # 4. The evidence for THIS phase, read from the one place that knows it.
+    (tool_calls, read_tools_used,
+     tools_used, tool_outcomes) = phase_tool_metrics(metrics_sink)
+
+    # The read-before-implement rule, enforced where phases ACTUALLY run.
+    # The rule is a sentence to the model, and a sentence is not a gate:
+    # nothing rejected a phase that reached for the pen without looking.
+    # The input is the recorded call sequence, so this is decidable without
+    # a model and without the gateway (school-core-1vlj, AC-3).
+    #
+    # Only a phase that CAN WRITE is gated. A read-only phase is never
+    # offered a write tool, so reaching for one there is refused by the
+    # registry and cannot land -- gating it would report a violation of a
+    # rule that phase was never subject to.
+    gate_reason = None
+    if read_before_write.phase_can_write(phase):
+        gate_reason = read_before_write.violation(tools_used, tool_outcomes)
+    success = gate_reason is None
+
+    # 5. Record the phase for observability -- with the evidence, and with
+    # the verdict the gate reached. Recording `success=True` while passing
+    # NO tool evidence at all is exactly how a phase that patched a
+    # repository without reading it was reported as a clean success.
     if run_recorder is not None:
         try:
             run_recorder.record_phase(
-                phase, success=True,
+                phase,
+                success=success,
                 tokens_out=max(1, len(str(output)) // 4) if output is not None else 0,
+                tool_calls=tool_calls,
+                read_tools_used=read_tools_used,
+                tools_used=tools_used,
+                tool_outcomes=tool_outcomes,
+                failure_reason=gate_reason or "",
             )
         except Exception:
             pass
+
+    if gate_reason:
+        # A gate that records but does not stop is not a gate.
+        raise RuntimeError(gate_reason)
 
     return output
 

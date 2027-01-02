@@ -105,3 +105,21 @@ def violation(
         f"position {index + 1} of this phase with no successful read "
         f"({reads}) before it. Inspect the code first, then implement."
     )
+
+
+def phase_can_write(phase: str) -> bool:
+    """Whether this phase is ADVERTISED a write tool.
+
+    The advertisement map is the single source of truth for that:
+    `phase_prompts.get_phase_tools` decides which tools a phase is offered
+    (`_PHASE_TOOLS`), and `executor.call_model` builds its registry with
+    `read_only=(phase != "implement")`.
+
+    A phase that is never offered a write tool cannot write one -- the
+    registry refuses the call, so nothing can land. Gating such a phase
+    would reject an attempt that was never a risk, and would report it as a
+    violation of a rule the phase was never subject to. Only a phase that
+    CAN write is gated.
+    """
+    from src.crew.phase_prompts import get_phase_tools
+    return bool(WRITE_TOOLS & set(get_phase_tools(phase or "")))

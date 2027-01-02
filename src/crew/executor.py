@@ -6,12 +6,6 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
-# Re-export PhaseOrchestrator for callers that expect it in executor.
-try:
-    from src.crew.phase_orchestrator import PhaseOrchestrator  # noqa: F401
-except Exception:  # pragma: no cover
-    PhaseOrchestrator = None  # type: ignore
-
 OMNIROUTE_BASE = "http://localhost:20128/v1"
 A2A_BASE = "http://localhost:20128/a2a"
 
