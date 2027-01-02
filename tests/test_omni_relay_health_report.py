@@ -201,3 +201,45 @@ class TestTransportIntegration:
 
         # A quota wall is not a retirement. Must NOT be recorded as one.
         assert not path.exists()
+
+
+class TestSuiteIsolation:
+    """A test run must never write the operator's REAL fleet ledger.
+
+    The retirement report is not a test fixture: `_exchange` writes it from a
+    PRODUCTION path on any upstream HTTPError whose body carries a retirement
+    notice, and hermetic tests drive that path. The ledger is live state -- it
+    decides which routes the crew may serve (`src/crew/executor.py:106-108`,
+    `:124-132`) -- so a test that retired a real slug would change production
+    routing.
+
+    `tests/conftest.py::isolate_fleet_ledger` is what prevents that. This test
+    is the proof it is ACTIVE, rather than an assumption that it is.
+    """
+
+    def test_the_suite_never_writes_the_operators_real_ledger(self):
+        from src.tools import omni_relay
+
+        real = os.path.expanduser("~/.hermes/fleet/model-probe.json")
+        before = os.stat(real).st_mtime if os.path.exists(real) else None
+
+        assert omni_relay._FLEET_LEDGER_PATH != real, (
+            "the suite's fleet ledger path IS the operator's real ledger "
+            f"({real}): tests/conftest.py::isolate_fleet_ledger is not active, "
+            "so a test run could retire a real model slug for the crew"
+        )
+
+        # Drive a genuine retirement report through the production writer.
+        _report_model_failure(
+            "isolation/probe-model:free", "This model's free period has ended."
+        )
+
+        after = os.stat(real).st_mtime if os.path.exists(real) else None
+        assert after == before, (
+            "a test run modified the operator's real fleet ledger "
+            f"({real}): mtime moved {before} -> {after}"
+        )
+        # ...and the report really did land, at the redirected path.
+        with open(omni_relay._FLEET_LEDGER_PATH, encoding="utf-8") as fh:
+            written = json.load(fh)
+        assert written["isolation/probe-model:free"]["verdict"] == "retired"

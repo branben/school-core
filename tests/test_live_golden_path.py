@@ -15,6 +15,12 @@ End-state assertions (patch applied, tests green, review approved) are
 deliberately NOT gated here: free-model output quality varies run to run and
 those behaviours are already covered deterministically by the hermetic suite
 (FakeUpstream). This test's job is to prove the live wiring works.
+
+The route it drives is the CREW's own (`LIVE_WIRING_MODEL_DEFAULT`), not a
+private slug: a suite that pins a slug the crew never selects reports a live
+failure for a route the crew does not serve, while leaving the route it DOES
+serve unmeasured. `OMNIROUTE_WIRING_MODEL` still overrides it for a deliberate
+one-slug qualification run.
 """
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from src.crew.phase_orchestrator import PHASES, PhaseOrchestrator
+from src.crew.executor import SAFE_DEFAULT_COMBO
 from src.tools.omni_relay import (
     OmniRouteTransport,
     from_env as _omni_from_env,
@@ -67,6 +74,26 @@ LIVE_TOKEN_FLOOR = int(_TRANSPORT_PARAMS["max_tokens"].default)
 # guard test in tests/test_live_suite_budget.py fails if it drops below the
 # floor — so the truncation cannot come back silently.
 LIVE_MAX_TOKENS = int(os.environ.get("OMNIROUTE_MAX_TOKENS", str(LIVE_TOKEN_FLOOR)))
+#: The route this suite drives when no override is set. It is the CREW's own
+#: route, not a private slug: `SAFE_DEFAULT_COMBO` is the pool the crew falls
+#: back to and the assignment for four of its six roles
+#: (`src/crew/executor.py:47-50`, `:76`). Measured 2027-01-01: it completes all
+#: six golden-path phases in 217.86s at $0.00.
+#:
+#: It USED to be a literal (`nous/upstage/solar-mini-4-5:free`) that appears
+#: nowhere in `src/`, `scripts/` or `.github/`. Because the suite builds its own
+#: transport from that literal and injects it into the orchestrator, it bypassed
+#: the crew's route selection and measured a route the crew can never pick --
+#: reporting a live failure for a slug the crew never serves while the route it
+#: DOES serve went unmeasured. The guard in `tests/test_live_suite_budget.py`
+#: keeps the default inside the crew's candidate pool.
+LIVE_WIRING_MODEL_DEFAULT = SAFE_DEFAULT_COMBO
+#: The route actually used. `OMNIROUTE_WIRING_MODEL` still overrides it, because
+#: measuring one named slug on purpose is how a candidate gets qualified; the
+#: override is an experiment, the default is the crew's real path.
+LIVE_WIRING_MODEL = os.environ.get(
+    "OMNIROUTE_WIRING_MODEL", LIVE_WIRING_MODEL_DEFAULT
+)
 # The live suite needs a far larger budget than the repo-wide 60s, and raising
 # the GLOBAL timeout would loosen the hermetic suite's kill switch. A
 # per-test marker keeps the 60s default exactly where it belongs.
@@ -104,10 +131,10 @@ def test_live_golden_path_full_loop(tmp_path):
 
     # Model and token budget are environment-driven so a run can target a slug
     # the gateway actually serves and a budget the account can actually afford.
-    # Defaults target a free route the gateway actually serves.
-    wiring_model = os.environ.get(
-        "OMNIROUTE_WIRING_MODEL", "nous/upstage/solar-mini-4-5:free"
-    )
+    # The DEFAULT is the crew's own route (see LIVE_WIRING_MODEL_DEFAULT), so a
+    # default run measures the path the crew really serves instead of a slug
+    # that appears nowhere in production.
+    wiring_model = LIVE_WIRING_MODEL
     max_tokens = LIVE_MAX_TOKENS
     try:
         transport = _omni_from_env(model=wiring_model, max_tokens=max_tokens)

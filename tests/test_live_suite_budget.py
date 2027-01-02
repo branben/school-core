@@ -155,3 +155,41 @@ def test_loading_the_live_module_opens_no_socket(monkeypatch):
         f"loading the live test module opened {len(calls)} connection(s) to the "
         f"gateway; the offline budget guards must be hermetic"
     )
+
+
+def test_live_suite_measures_a_route_the_crew_actually_serves():
+    """The live suite must drive the CREW's route, not a private slug.
+
+    Measured 2027-01-01 on origin/main: the live golden path failed every phase
+    with the relay's own tool-loop guard on `nous/upstage/solar-mini-4-5:free`
+    -- and that slug appears NOWHERE in `src/`, `scripts/` or `.github/`. It is
+    this suite's own hardcoded pin, and the suite builds its own transport from
+    it and injects that transport into the orchestrator, so it BYPASSES the
+    crew's route selection entirely.
+
+    The cost is a false verdict in both directions: the crew's real route
+    (`auto/best-free`, the SAFE_DEFAULT_COMBO and four roles' assignment) was
+    never measured, and a route the crew never uses was reported as a live
+    failure. A green live suite then says nothing about what the crew serves.
+
+    This guard is deliberately hermetic: it compares the suite's DEFAULT to the
+    crew's own candidate pool, with no gateway contact. The env override
+    (`OMNIROUTE_WIRING_MODEL`) is untouched -- it is how a specific slug gets
+    measured on purpose -- but the DEFAULT must be a route the crew can pick.
+    """
+    from src.crew.executor import COMBO_MAP
+    from src.core.router_experience import combo_candidates_from
+
+    pool = set(combo_candidates_from(COMBO_MAP))
+    default_model = getattr(_LIVE, "LIVE_WIRING_MODEL_DEFAULT", None)
+
+    assert default_model is not None, (
+        "the live suite has no crew-derived default model: it pins a literal "
+        "slug that the crew's own route selection never produces, so a live "
+        "run measures a route the crew does not serve"
+    )
+    assert default_model in pool, (
+        f"the live suite defaults to {default_model!r}, which is NOT in the "
+        f"crew's candidate pool {sorted(pool)} -- a live run would measure a "
+        f"route the crew can never pick"
+    )
