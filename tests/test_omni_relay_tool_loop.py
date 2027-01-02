@@ -330,3 +330,66 @@ def test_the_sequence_does_not_accumulate_across_calls_on_one_transport(tmp_path
 
     t.complete_with_tools("go again", ToolRegistry(root=tmp_path))
     assert t.last_tools_used == []
+
+
+# --- the tool-call OUTCOMES: served or refused (school-core-1vlj) ----------
+
+
+def test_a_successful_read_is_recorded_as_an_ok_outcome(tmp_path):
+    """One entry per call, in call order, saying whether the call was
+    served. This is the second source the gate needs."""
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "f.py"}),
+        _answers("done"),
+    ])
+    t = _transport(up)
+    m = ToolCallMetrics()
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path), metrics=m)
+
+    assert m.tools_used == ["read_file"]
+    assert m.tool_outcomes == ["ok"]
+    assert len(m.tool_outcomes) == m.tool_calls == 1
+    assert t.last_tool_outcomes == ["ok"]
+
+
+def test_a_read_that_failed_is_recorded_as_an_error_outcome(tmp_path):
+    """The field that makes a fail-closed gate possible.
+
+    `tools_used` cannot tell a read that WORKED from one that was REFUSED,
+    so a gate built on it alone would PASS a phase that wrote after only a
+    failed read. The outcome is the missing second source.
+    """
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "does_not_exist.py"}),
+        _answers("done"),
+    ])
+    t = _transport(up)
+    m = ToolCallMetrics()
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path), metrics=m)
+
+    assert m.tools_used == ["read_file"]
+    # The NAME was a read tool...
+    assert m.read_tools_used is True
+    # ...but the read FAILED, and the record says so.
+    assert m.tool_outcomes == ["error"]
+
+
+def test_the_outcomes_do_not_accumulate_across_calls_on_one_transport(tmp_path):
+    """One transport serves every phase of a run. A stale outcome list would
+    let phase N's record claim phase N-1's outcomes."""
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "f.py"}),
+        _answers("one"),
+        _answers("two"),
+    ])
+    t = _transport(up)
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path))
+    assert t.last_tool_outcomes == ["ok"]
+
+    t.complete_with_tools("go again", ToolRegistry(root=tmp_path))
+    assert t.last_tool_outcomes == []

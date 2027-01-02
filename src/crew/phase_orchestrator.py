@@ -140,7 +140,8 @@ class PhaseOrchestrator:
                 dur = time.monotonic() - start
                 tokens = max(1, len(str(out)) // 4)
                 (tool_calls, read_tools_used,
-                 tools_used) = self._phase_tool_metrics(metrics)
+                 tools_used,
+                 tool_outcomes) = self._phase_tool_metrics(metrics)
                 self.budget.charge(phase, tokens)
                 self.recorder.record_phase(
                     phase,
@@ -151,6 +152,7 @@ class PhaseOrchestrator:
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
                     tools_used=tools_used,
+                    tool_outcomes=tool_outcomes,
                     success=True,
                     duration_seconds=dur,
                     budget_fallback=bool(
@@ -171,7 +173,8 @@ class PhaseOrchestrator:
                 # (school-core-as12). Recording 0 understates precisely the runs
                 # whose traffic matters most for diagnosis.
                 (tool_calls, read_tools_used,
-                 tools_used) = self._phase_tool_metrics(metrics)
+                 tools_used,
+                 tool_outcomes) = self._phase_tool_metrics(metrics)
                 # The failed phase must also say WHICH model failed and what it
                 # cost. `model_used` was written only on the success path, so
                 # every failure in every run record was blank - and a blank
@@ -198,6 +201,7 @@ class PhaseOrchestrator:
                     duration_seconds=dur,
                     model_used=_model_of(metrics, self.transport),
                     tokens_in=tokens_in,
+                    tool_outcomes=tool_outcomes,
                     tokens_out=tokens_out,
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
@@ -236,7 +240,7 @@ class PhaseOrchestrator:
 
     def _phase_tool_metrics(
         self, metrics: ToolCallMetrics
-    ) -> tuple[int, bool, list[str]]:
+    ) -> tuple[int, bool, list[str], list[str]]:
         """The tool-call count and call ORDER for the call that just ran.
 
         The per-call sink wins once a transport has written to it: it is the
@@ -255,14 +259,17 @@ class PhaseOrchestrator:
         """
         if metrics.recorded:
             return (metrics.tool_calls, metrics.read_tools_used,
-                    list(metrics.tools_used))
+                    list(metrics.tools_used),
+                    list(metrics.tool_outcomes))
         if self.transport is not None:
+            last_tool_outcomes = getattr(self.transport, "last_tool_outcomes", None)
             return (
                 int(getattr(self.transport, "last_tool_calls_made", 0) or 0),
                 bool(getattr(self.transport, "last_read_tools_used", False)),
                 list(getattr(self.transport, "last_tools_used", []) or []),
+                list(last_tool_outcomes) if last_tool_outcomes is not None else [],
             )
-        return 0, False, []
+        return 0, False, [], []
 
     def _evaluate_review(self, output: str) -> ReviewResult:
         if self.review_parser is not None:

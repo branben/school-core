@@ -400,6 +400,7 @@ class OmniRouteTransport:
         #: The ORDERED companion to `last_read_tools_used`: a boolean
         #: cannot say a read preceded a write (school-core-1vlj).
         self.last_tools_used: list[str] = []
+        self.last_tool_outcomes: list[str] = []
         #: True when the last call's answer came from the forced-text turn
         #: (the tool budget was spent and the model was asked to answer with
         #: no tools advertised). A rescued answer is still an answer, but it
@@ -599,6 +600,7 @@ class OmniRouteTransport:
         self.last_tool_calls_made = 0
         self.last_read_tools_used = False
         self.last_tools_used = []
+        self.last_tool_outcomes = []
         self.last_budget_fallback = False
         if metrics is not None:
             # Claim the sink on ENTRY, not on exit. A call that raises has still
@@ -732,6 +734,15 @@ class OmniRouteTransport:
                 args_str = fn.get("arguments", "") if isinstance(fn, dict) else ""
                 key = f"{name}:{args_str}"
                 result_content = result_msg.get("content", "") if isinstance(result_msg, dict) else ""
+                # Track served/refused outcome per call, in call order.
+                # "ok" if the call was served successfully, "error" if refused.
+                # This list lives on metrics so the run record can read it.
+                outcome = "ok" if not _is_tool_error(result_content) else "error"
+                if metrics is not None:
+                    metrics.tool_outcomes.append(outcome)
+                if self.last_tool_outcomes is None:
+                    self.last_tool_outcomes = []
+                self.last_tool_outcomes.append(outcome)
                 if key in _call_history:
                     _call_history[key] += 1
                     # Only a call that FAILED counts as a repeated failure.

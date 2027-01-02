@@ -24,15 +24,18 @@ class _StubTransport:
     """Stands in for OmniRouteTransport: same counter attributes."""
 
     def __init__(self, *, tool_calls: int = 0, read_tools: bool = False,
-                 tools_used: list[str] | None = None) -> None:
+                 tools_used: list[str] | None = None,
+                 tool_outcomes: list[str] | None = None) -> None:
         self.model = "stub/model"
         self.last_tool_calls_made = tool_calls
         self.last_read_tools_used = read_tools
         self.last_tools_used = list(tools_used or [])
+        self.last_tool_outcomes = list(tool_outcomes or [])
 
 
 def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
-                            tools_used: list[str] | None = None):
+                            tools_used: list[str] | None = None,
+                            tool_outcomes: list[str] | None = None):
     """A model seam that simulates `complete_with_tools` traffic."""
 
     def _call(agent_name, prompt, *, transport=None, **kwargs):
@@ -40,6 +43,7 @@ def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
             transport.last_tool_calls_made = tool_calls
             transport.last_read_tools_used = read_tools
             transport.last_tools_used = list(tools_used or [])
+            transport.last_tool_outcomes = list(tool_outcomes or [])
         return "Applied the change. " + "x" * 40
 
     return _call
@@ -199,3 +203,100 @@ def test_the_record_holds_a_snapshot_not_the_live_list(tmp_path):
 
     live.append("apply_patch")
     assert record.tools_used == ["read_file"]
+
+
+# --- the tool-call OUTCOMES: served or refused (school-core-1vlj) ---------
+
+
+def _read_before_write(tools_used, tool_outcomes):
+    """The gate's predicate, written once so the tests can share it.
+
+    A read counts only if it SUCCEEDED, and it must come BEFORE the write.
+    """
+    read_at = None
+    for i, (name, outcome) in enumerate(zip(tools_used, tool_outcomes)):
+        if name in ("read_file", "search", "list_dir") and outcome == "ok":
+            read_at = i
+            break
+    write_at = None
+    for i, name in enumerate(tools_used):
+        if name == "apply_patch":
+            write_at = i
+            break
+    if write_at is None:
+        return read_at is not None
+    return read_at is not None and read_at < write_at
+
+
+def _record_for(sequence, outcomes, tmp_path, monkeypatch):
+    transport = _StubTransport()
+    monkeypatch.setattr(
+        executor,
+        "call_model",
+        _fake_call_model_making(
+            tool_calls=len(sequence),
+            read_tools=any(n in ("read_file", "search", "list_dir")
+                           for n in sequence),
+            tools_used=sequence,
+            tool_outcomes=outcomes,
+        ),
+    )
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+    orch.run_phase("implement", "do the thing")
+    return recorder.current.phases[0]
+
+
+def test_the_record_carries_the_outcome_sequence(tmp_path, monkeypatch):
+    """The served/refused outcome of every call, in call order."""
+    phase = _record_for(["read_file", "apply_patch"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+    assert phase.tool_outcomes == ["ok", "ok"]
+    assert len(phase.tool_outcomes) == phase.tool_calls == 2
+
+
+def test_a_refused_read_does_not_satisfy_read_before_write(tmp_path, monkeypatch):
+    """The gate's sentence, made checkable.
+
+    The model reached for a read tool AND a write tool, so the boolean says
+    a read happened. But the read was REFUSED, so nothing was inspected.
+    A gate that reads only `read_tools_used` passes this phase -- which is
+    exactly the violation it exists to catch. This test is what makes the
+    gate falsifiable instead of decorative.
+    """
+    phase = _record_for(["read_file", "apply_patch"], ["error", "ok"],
+                         tmp_path, monkeypatch)
+
+    assert phase.read_tools_used is True
+    assert phase.tool_outcomes == ["error", "ok"]
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is False
+
+
+def test_a_successful_read_before_the_write_satisfies_read_before_write(
+        tmp_path, monkeypatch):
+    """The other direction, so the predicate cannot pass everything."""
+    phase = _record_for(["read_file", "apply_patch"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is True
+
+
+def test_a_write_before_the_read_does_not_satisfy_read_before_write(
+        tmp_path, monkeypatch):
+    """Order still matters: a successful read AFTER the write is too late."""
+    phase = _record_for(["apply_patch", "read_file"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is False
+
+
+def test_the_outcome_record_holds_a_snapshot_not_the_live_list(tmp_path):
+    """Same aliasing guard as the sequence: the transport reuses ONE list."""
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    recorder.start_run(bead_id="t")
+    live = ["ok"]
+
+    record = recorder.record_phase("implement", tool_outcomes=live)
+
+    live.append("error")
+    assert record.tool_outcomes == ["ok"]
