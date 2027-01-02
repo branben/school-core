@@ -76,4 +76,39 @@ class ToolCallMetrics:
     budget_fallback: bool = False
 
 
-__all__ = ["ToolCallMetrics"]
+def phase_tool_metrics(metrics, transport=None):
+    """Read the tool evidence for ONE phase, from the sink that recorded it.
+
+    This is THE truth-reader. The orchestrator and the production director
+    path both come through here, so a phase outcome has ONE source of truth
+    instead of two construction sites that can disagree about the same event
+    (code-quality-gates rule 45: fix ONE construction site).
+
+    The per-call sink wins once a transport has claimed it. The transport's
+    legacy attributes are the back-compat fallback, consulted only when the
+    sink was never claimed -- which happens when the call never reached a
+    tool path at all (no transport, an A2A route, a test stub). In that case
+    there is no traffic to report, and an empty sequence is the TRUTH: no
+    tool was served, so nothing was written.
+
+    Returns ``(tool_calls, read_tools_used, tools_used, tool_outcomes)``.
+    The sequences are COPIES: the transport reuses one list across every
+    call it serves, so handing the live list to a run record would let a
+    later phase rewrite an earlier phase's evidence (school-core-1vlj).
+    """
+    if metrics is not None and getattr(metrics, "recorded", False):
+        return (metrics.tool_calls, metrics.read_tools_used,
+                list(metrics.tools_used),
+                list(metrics.tool_outcomes))
+    if transport is not None:
+        last_tool_outcomes = getattr(transport, "last_tool_outcomes", None)
+        return (
+            int(getattr(transport, "last_tool_calls_made", 0) or 0),
+            bool(getattr(transport, "last_read_tools_used", False)),
+            list(getattr(transport, "last_tools_used", []) or []),
+            list(last_tool_outcomes) if last_tool_outcomes is not None else [],
+        )
+    return 0, False, [], []
+
+
+__all__ = ["ToolCallMetrics", "phase_tool_metrics"]
