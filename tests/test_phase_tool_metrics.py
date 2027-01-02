@@ -20,22 +20,49 @@ from src.crew.phase_orchestrator import PhaseOrchestrator
 from src.crew.run_record import RunRecorder
 
 
+#: What each tool targeted, so a fixture that names tools also names what
+#: they touched. `search` names no path -- its arguments have none -- and the
+#: read and the write deliberately share ONE file, which is exactly what lets
+#: a read certify the write that follows it (school-core-vkwt).
+_PATH_FOR_TOOL = {
+    "read_file": ["src/app.py"],
+    "list_dir": ["src"],
+    "search": [],
+    "apply_patch": ["src/app.py"],
+}
+
+
+def _resolve_paths(explicit, tools_used):
+    """Per-call targets, defaulted from the tool names when not supplied.
+
+    A fixture that sets `tools_used` but no paths would leave the gate with a
+    sequence it cannot resolve a target for, which fails CLOSED -- the phase
+    is rejected for a reason the fixture never intended to create.
+    """
+    if explicit is not None:
+        return [list(p) for p in explicit]
+    return [list(_PATH_FOR_TOOL.get(t, [])) for t in (tools_used or [])]
+
+
 class _StubTransport:
     """Stands in for OmniRouteTransport: same counter attributes."""
 
     def __init__(self, *, tool_calls: int = 0, read_tools: bool = False,
                  tools_used: list[str] | None = None,
-                 tool_outcomes: list[str] | None = None) -> None:
+                 tool_outcomes: list[str] | None = None,
+                 tool_paths: list[list[str]] | None = None) -> None:
         self.model = "stub/model"
         self.last_tool_calls_made = tool_calls
         self.last_read_tools_used = read_tools
         self.last_tools_used = list(tools_used or [])
         self.last_tool_outcomes = list(tool_outcomes or [])
+        self.last_tool_paths = _resolve_paths(tool_paths, tools_used)
 
 
 def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
                             tools_used: list[str] | None = None,
-                            tool_outcomes: list[str] | None = None):
+                            tool_outcomes: list[str] | None = None,
+                            tool_paths: list[list[str]] | None = None):
     """A model seam that simulates `complete_with_tools` traffic."""
 
     def _call(agent_name, prompt, *, transport=None, **kwargs):
@@ -44,6 +71,7 @@ def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
             transport.last_read_tools_used = read_tools
             transport.last_tools_used = list(tools_used or [])
             transport.last_tool_outcomes = list(tool_outcomes or [])
+            transport.last_tool_paths = _resolve_paths(tool_paths, tools_used)
         return "Applied the change. " + "x" * 40
 
     return _call
@@ -60,7 +88,8 @@ def _fake_call_model_using_no_tools():
 
 def _fake_call_model_filling_the_sink(*, tool_calls: int, read_tools: bool,
                                       tools_used: list[str] | None = None,
-                                      tool_outcomes: list[str] | None = None):
+                                      tool_outcomes: list[str] | None = None,
+                                      tool_paths: list[list[str]] | None = None):
     """A seam that claims and fills the SINK, the way a real transport does.
 
     A real `complete_with_tools` claims the sink on entry, which is what
@@ -76,6 +105,7 @@ def _fake_call_model_filling_the_sink(*, tool_calls: int, read_tools: bool,
             metrics.read_tools_used = read_tools
             metrics.tools_used = list(tools_used or [])
             metrics.tool_outcomes = list(tool_outcomes or [])
+            metrics.tool_paths = _resolve_paths(tool_paths, tools_used)
         return "Applied the change. " + "x" * 40
 
     return _call
@@ -83,7 +113,8 @@ def _fake_call_model_filling_the_sink(*, tool_calls: int, read_tools: bool,
 
 def _fake_call_model_raising_after_traffic(*, tool_calls: int, read_tools: bool,
                                            tools_used: list[str] | None = None,
-                                           tool_outcomes: list[str] | None = None):
+                                           tool_outcomes: list[str] | None = None,
+                                           tool_paths: list[list[str]] | None = None):
     """A seam that serves traffic and then fails, like a mid-stream 500."""
 
     def _call(agent_name, prompt, *, transport=None, metrics=None, **kwargs):
@@ -92,6 +123,7 @@ def _fake_call_model_raising_after_traffic(*, tool_calls: int, read_tools: bool,
             transport.last_read_tools_used = read_tools
             transport.last_tools_used = list(tools_used or [])
             transport.last_tool_outcomes = list(tool_outcomes or [])
+            transport.last_tool_paths = _resolve_paths(tool_paths, tools_used)
         raise ValueError("the model returned unusable output")
 
     return _call
@@ -128,6 +160,8 @@ def test_the_sink_is_the_authoritative_reader_not_the_transport(tmp_path, monkey
     assert phase.tool_calls == 2
     assert phase.tools_used == ["read_file", "apply_patch"]
     assert phase.tool_outcomes == ["ok", "ok"]
+    # ...and the PATHS too, not the transport's single "stale" target.
+    assert phase.tool_paths == [["src/app.py"], ["src/app.py"]]
 
 
 def test_a_failed_phase_records_the_outcomes_it_did_make(tmp_path, monkeypatch):

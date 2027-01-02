@@ -6,9 +6,13 @@ correctly refuses that. Serving tools is what turns the transport into an agent.
 
 Security posture, because every input here is hostile:
 
-* **Allowlist.** Exactly `read_file`, `list_dir`, `search`. No write, no shell,
-  no apply-patch. A model that asks for `write_file` gets a refusal, not a
-  mutation. Read-only is the whole safety story in this slice.
+* **Allowlist.** Exactly `read_file`, `list_dir`, `search`, `apply_patch`. A
+  model that asks for `write_file` or a shell gets a refusal, not a mutation.
+  `apply_patch` is the one mutating tool and is offered only to the `implement`
+  phase (`phase_prompts._PHASE_TOOLS`); every other phase builds its registry
+  `read_only=True`, so the call is refused. What makes that mutation
+  conditional on inspection is the read-before-implement gate
+  (`src/crew/read_before_write.py`) (school-core-1vlj, school-core-vkwt).
 * **Path confinement.** Every path is resolved with `realpath` BEFORE the
   containment check, so a symlink pointing outside the root is caught even
   though the requested path looked innocent. Relative `..` is not enough on
@@ -40,6 +44,7 @@ __all__ = [
     "ToolRegistry",
     "build_tool_request",
     "TOOL_DEFINITIONS",
+    "extract_tool_targets",
 ]
 
 #: Hard cap on any single file read, in bytes. Larger files are truncated with
@@ -159,6 +164,73 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 _ALLOWED = frozenset(d["function"]["name"] for d in TOOL_DEFINITIONS)
+
+
+#: Tools whose arguments carry the path they target, under the `path` key.
+#: `search` is deliberately absent: it takes only a `pattern` and walks the
+#: whole repository, so it names no path it could certify.
+_PATH_ARG_TOOLS: frozenset[str] = frozenset({"read_file", "list_dir"})
+
+#: The two header prefixes a unified diff uses to name its target. `/dev/null`
+#: matches neither, which is how a file CREATION (`--- /dev/null`) and a file
+#: DELETION (`+++ /dev/null`) are handled without a special case.
+_DIFF_TARGET_PREFIXES: tuple[str, ...] = ("--- a/", "+++ b/")
+
+
+def extract_tool_targets(name: str, args_str: str) -> list[str]:
+    """The repository paths a tool call targets, in the order they appear.
+
+    The read-before-implement gate needs this to answer the STRONG form of the
+    rule -- "did it read the file it then patched?" -- rather than the weak
+    form a tool name alone supports. `read_file` and `list_dir` name a path
+    directly; `apply_patch` names its targets only inside the diff headers, so
+    they are parsed out of the patch text.
+
+    Returns `[]` when no target can be determined: an unparseable arguments
+    string, a missing key, a patch with no diff headers, an unknown tool, or
+    `search`, which has no path to give. Empty is the honest answer -- it says
+    the call names no target -- and a gate that treats "no target" as
+    "uncertified" fails CLOSED on every one of those shapes.
+
+    Deliberately pure: no filesystem, no root, no I/O. It runs inside the
+    transport's call loop, and a verdict that depends on disk state is a
+    verdict that can change between runs.
+    """
+    if not isinstance(args_str, str) or not args_str:
+        return []
+    try:
+        parsed = json.loads(args_str)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    if name in _PATH_ARG_TOOLS:
+        path = parsed.get("path")
+        return [path] if isinstance(path, str) and path else []
+    if name == "apply_patch":
+        return _patch_targets(parsed.get("patch"))
+    return []
+
+
+def _patch_targets(patch: Any) -> list[str]:
+    """Every path named by a unified diff's `---`/`+++` headers, deduped.
+
+    A path appearing on both headers is ONE target, so the result is deduped
+    in first-seen order rather than reported twice. A header may carry a
+    trailing timestamp after a tab (git emits one for some formats); that is
+    not part of the path.
+    """
+    if not isinstance(patch, str):
+        return []
+    out: list[str] = []
+    for line in patch.splitlines():
+        for prefix in _DIFF_TARGET_PREFIXES:
+            if not line.startswith(prefix):
+                continue
+            path = line[len(prefix):].split("\t")[0].strip()
+            if path and path not in out:
+                out.append(path)
+    return out
 
 #: Directories never walked by `search`. Keeps the tool inside source code and
 #: off dependency trees, virtualenvs, and VCS metadata.
