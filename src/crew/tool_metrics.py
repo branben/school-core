@@ -49,6 +49,18 @@ class ToolCallMetrics:
     #: only the boolean the system cannot STATE "wrote without reading", so
     #: an enforcement check would have nothing to read (school-core-1vlj).
     tools_used: list[str] = field(default_factory=list)
+    #: Outcome per call, in call order: ``"ok"`` or ``"error"``, classified
+    #: from the RESULT CONTENT of each call (``_is_tool_error``) rather than
+    #: from a served/refused flag. The registry reports a refusal as error
+    #: CONTENT, so the two agree on every refusal path; but a served result
+    #: whose body merely LOOKS like an error also reads ``"error"``. That
+    #: direction is fail-CLOSED for a gate, and the false-``"ok"`` direction
+    #: is unproven (school-core-1vlj).
+    #: One entry per tool call, so ``len(tool_outcomes) == tool_calls``.
+    #: The outcome-bearing companion to ``tools_used``: together they let a
+    #: gate distinguish ``read then write`` from ``write then read``, and
+    #: require the read to have SUCCEEDED rather than merely happened.
+    tool_outcomes: list[str] = field(default_factory=list)
     #: The model the transport actually served this call with. Written by the
     #: transport, so a caller that did not build the transport can still name
     #: the model in a FAILED phase's record (school-core-smt3). Empty means
