@@ -14,6 +14,7 @@ from src.crew.retry_loop import RetryLoop, PhaseResult, RepairPrompt
 from src.crew.run_record import RunRecorder
 from src.crew.review_criteria import create_review_result, ReviewResult
 from src.crew.tool_metrics import ToolCallMetrics
+from src.crew import read_before_write
 
 
 PHASES = ["prime", "plan", "implement", "validate", "review", "pr"]
@@ -149,6 +150,16 @@ class PhaseOrchestrator:
                  tools_used,
                  tool_outcomes) = self._phase_tool_metrics(metrics)
                 self.budget.charge(phase, tokens)
+                # The read-before-implement rule, enforced HERE instead of in
+                # the prompt that states it (phase_prompts.py:110-111). The
+                # rule is a sentence to the model, and a sentence is not a
+                # gate: nothing rejected a phase that reached for the pen
+                # without looking. The input is the recorded call sequence,
+                # so this is decidable without a model and without the
+                # gateway (school-core-1vlj, AC-3).
+                gate_reason = read_before_write.violation(
+                    tools_used, tool_outcomes)
+                success = gate_reason is None
                 self.recorder.record_phase(
                     phase,
                     model_used=_model_of(metrics, self.transport),
@@ -159,11 +170,22 @@ class PhaseOrchestrator:
                     read_tools_used=read_tools_used,
                     tools_used=tools_used,
                     tool_outcomes=tool_outcomes,
-                    success=True,
+                    success=success,
+                    failure_reason=gate_reason or "",
                     duration_seconds=dur,
                     budget_fallback=bool(
                         getattr(metrics, "budget_fallback", False)),
                 )
+                if not success:
+                    # ONE construction site, and it knows the truth. The same
+                    # reason goes to the phase result and to the run record,
+                    # so two artifacts of one event cannot disagree about
+                    # whether the rule was broken (school-core-pffo).
+                    return PhaseResult(
+                        phase=phase, success=False, output=out,
+                        error=gate_reason,
+                        duration_seconds=dur, tool_calls_made=tool_calls,
+                    )
                 # Review criteria evaluation for the review phase.
                 if phase == "review":
                     self.last_review_result = self._evaluate_review(str(out))
