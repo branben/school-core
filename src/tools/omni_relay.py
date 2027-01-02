@@ -707,15 +707,17 @@ class OmniRouteTransport:
                 # for a write before reading" is a question about the
                 # attempt.
                 #
-                # The served/refused OUTCOME is NOT on disk. The tool-role
-                # results are appended to a LOCAL `messages` list at :752 and
-                # discarded, and PhaseRecord has no field for them. So this
-                # field cannot certify that a read SUCCEEDED: a `read_file`
-                # on a path that does not exist sets `read_tools_used` and
-                # appends its name exactly the same (:708 is name-only). A
-                # gate built on this field alone FAILS OPEN on that case --
-                # it passes a phase that wrote after only a refused read.
-                # Record the per-call outcome FIRST, then the gate.
+                # This field is NAME-ONLY: a `read_file` on a path that does
+                # not exist appends its name exactly the same as a successful
+                # one, so `tools_used` alone cannot certify that a read
+                # SUCCEEDED. A gate built on this field alone FAILS OPEN -- it
+                # passes a phase that wrote after only a refused read.
+                #
+                # That gap is closed by the PARALLEL `tool_outcomes` list,
+                # appended from the result content at :737-745, which is why
+                # it exists. The enforcement gate that reads the two together
+                # is still the next unit; the representation had to land
+                # first (school-core-1vlj).
                 #
                 # One entry per call, so len(tools_used) == tool_calls.
                 self.last_tools_used.append(name)
