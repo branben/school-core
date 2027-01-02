@@ -426,6 +426,7 @@ class OmniRouteTransport:
             "tool_calls_made": self.last_tool_calls_made,
             "read_tools_used": self.last_read_tools_used,
             "tools_used": self.last_tools_used,
+            "tool_outcomes": self.last_tool_outcomes,
         })
 
     def _open(self, req: urllib.request.Request, timeout: float):
@@ -610,6 +611,10 @@ class OmniRouteTransport:
             metrics.tool_calls = 0
             metrics.read_tools_used = False
             metrics.tools_used = []
+            # Parallel to `tools_used`, and reset for the same reason: a
+            # reader that took the sink for a second call must not receive the
+            # first call's outcomes (school-core-1vlj).
+            metrics.tool_outcomes = []
             metrics.budget_fallback = False
             # The model is pinned on this transport, so it is known on ENTRY:
             # a failed phase can name the model that failed (school-core-smt3).

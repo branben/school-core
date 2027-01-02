@@ -114,6 +114,12 @@ class PhaseOrchestrator:
                     # that captured the previous phase's sequence holds
                     # its own copy (school-core-1vlj).
                     self.transport.last_tools_used = []
+                    # Same reassignment rule, and the same hazard this whole
+                    # block exists to close: the outcomes are a PARALLEL list
+                    # to the sequence, so a phase that makes no tool calls
+                    # must report NO outcomes rather than the previous
+                    # phase's (school-core-1vlj).
+                    self.transport.last_tool_outcomes = []
                     # `last_usage` is written by the transport on every
                     # exchange and SURVIVES across calls on a reused transport,
                     # so the failure path's fallback below would re-report the

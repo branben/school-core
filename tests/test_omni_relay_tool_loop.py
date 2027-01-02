@@ -296,10 +296,11 @@ def test_tool_names_are_recorded_in_call_order(tmp_path):
 
 def test_a_write_the_registry_refuses_is_still_recorded_as_a_write_attempt(
         tmp_path):
-    """The record says what the model REACHED FOR, in order. Whether the
-    registry served it is a separate fact, visible in the tool-role results.
-    Enforcement asks "did it reach for a write before reading", so the
-    request -- not the outcome -- is the right granularity."""
+    """The record says what the model REACHED FOR, in order, AND what came
+    back. Whether the registry served it is the `tool_outcomes` entry at the
+    same index. Enforcement asks "did it reach for a write before reading",
+    so the request is the right granularity for the sequence -- but a gate
+    that must know the write did not actually land reads the outcome."""
     (tmp_path / "f.py").write_text("x = 1\n")
     up = FakeUpstream([
         _wants_tool("c1", "apply_patch", {"path": "f.py", "content": "y = 2\n"}),
@@ -312,6 +313,9 @@ def test_a_write_the_registry_refuses_is_still_recorded_as_a_write_attempt(
 
     assert m.tools_used == ["apply_patch"]
     assert m.read_tools_used is False
+    # The refused write is recorded as an ERROR at the same index -- this is
+    # the case a gate on `tools_used` alone cannot see (school-core-1vlj).
+    assert m.tool_outcomes == ["error"]
 
 
 def test_the_sequence_does_not_accumulate_across_calls_on_one_transport(tmp_path):
@@ -375,6 +379,33 @@ def test_a_read_that_failed_is_recorded_as_an_error_outcome(tmp_path):
     assert m.read_tools_used is True
     # ...but the read FAILED, and the record says so.
     assert m.tool_outcomes == ["error"]
+
+
+def test_a_reused_sink_does_not_carry_the_previous_calls_outcomes(tmp_path):
+    """The sink is claimed on ENTRY so a raising call still reports the
+    traffic it made. A field the entry reset does not clear instead reports
+    the PREVIOUS call's traffic -- the exact stale-value bug the reset exists
+    to prevent, one layer in (school-core-fosu / school-core-1vlj).
+    """
+    (tmp_path / "f.py").write_text("x = 1\n")
+    up = FakeUpstream([
+        _wants_tool("c1", "read_file", {"path": "f.py"}),
+        _answers("one"),
+        _answers("two"),
+    ])
+    t = _transport(up)
+    m = ToolCallMetrics()
+
+    t.complete_with_tools("go", ToolRegistry(root=tmp_path), metrics=m)
+    assert m.tool_outcomes == ["ok"]
+
+    t.complete_with_tools("go again", ToolRegistry(root=tmp_path), metrics=m)
+
+    # The sibling fields are all reset on entry...
+    assert m.tool_calls == 0
+    assert m.tools_used == []
+    # ...and so must this one, or the second call reports the first's outcomes.
+    assert m.tool_outcomes == []
 
 
 def test_the_outcomes_do_not_accumulate_across_calls_on_one_transport(tmp_path):

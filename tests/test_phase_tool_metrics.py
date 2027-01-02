@@ -105,6 +105,37 @@ def test_a_phase_that_makes_no_tool_calls_reports_zero_not_a_stale_count(tmp_pat
     assert res.tool_calls_made == 0
 
 
+def test_a_phase_that_makes_no_tool_calls_reports_no_outcomes_either(
+        tmp_path, monkeypatch):
+    """The stale-value guard, extended to the outcome field.
+
+    The block at phase_orchestrator.py:109-127 zeroes the transport's tool
+    counters before every phase call, precisely so a phase that routes
+    elsewhere (A2A, a plain call) cannot report the PREVIOUS phase's traffic.
+    A field that block does not zero reports the previous phase's traffic --
+    a record naming an outcome for a call the phase never made.
+    """
+    transport = _StubTransport(
+        tool_calls=7, read_tools=True,
+        tools_used=["read_file", "apply_patch"],
+        tool_outcomes=["ok", "error"],  # stale prior phase's outcomes
+    )
+    monkeypatch.setattr(executor, "call_model", _fake_call_model_using_no_tools())
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    res = orch.run_phase("prime", "read the repo")
+
+    assert res.success is True
+    assert res.tool_calls_made == 0
+    assert recorder.current is not None
+    phase = recorder.current.phases[0]
+    assert phase.tool_outcomes == []
+    assert len(phase.tool_outcomes) == phase.tool_calls
+
+
 def test_no_transport_reports_zero(tmp_path, monkeypatch):
     monkeypatch.setattr(
         executor, "call_model", _fake_call_model_making(tool_calls=4, read_tools=True)
@@ -212,7 +243,21 @@ def _read_before_write(tools_used, tool_outcomes):
     """The gate's predicate, written once so the tests can share it.
 
     A read counts only if it SUCCEEDED, and it must come BEFORE the write.
+
+    Two semantics are named here on purpose, because a gate has to pick one:
+
+    - A FAILED WRITE still counts as a write. The question is "did it inspect
+      before it reached for the pen" -- the model's behaviour, not whether the
+      write landed. A gate that instead wants "was anything actually modified"
+      also reads the outcome at the write's index; that is a different
+      predicate, not this one.
+    - The two lists must be the SAME LENGTH. ``zip`` truncates silently, so a
+      short outcome list shifts every index after the gap and can turn a
+      refused read into a served one. Assert rather than truncate.
     """
+    assert len(tool_outcomes) == len(tools_used), (
+        f"outcomes are not aligned with the call sequence: "
+        f"{tools_used!r} vs {tool_outcomes!r}")
     read_at = None
     for i, (name, outcome) in enumerate(zip(tools_used, tool_outcomes)):
         if name in ("read_file", "search", "list_dir") and outcome == "ok":
