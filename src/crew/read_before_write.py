@@ -37,9 +37,11 @@ from __future__ import annotations
 
 from typing import Sequence
 
-#: Tools that constitute INSPECTION. Mirrors the read detection in
-#: `src/tools/omni_relay.py` (`_is_read_tool` / the `read_tools_used`
-#: counter) so the gate and the metric agree on what a read is.
+#: Tools that constitute INSPECTION. Mirrors the read detection at
+#: `src/tools/omni_relay.py:726` -- the literal tuple that sets
+#: `read_tools_used` -- so the gate and the metric agree on what a read is.
+#: (An earlier draft of this comment cited a `_is_read_tool` helper. No such
+#: symbol exists in the repo; the detection is that literal tuple.)
 READ_TOOLS: frozenset[str] = frozenset({"read_file", "search", "list_dir"})
 
 #: Tools that WRITE. Kept explicit rather than derived, because a write tool

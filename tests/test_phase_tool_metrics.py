@@ -279,15 +279,26 @@ def test_a_write_first_sequence_is_a_different_record_than_a_read_first_one(
         tmp_path, monkeypatch):
     """Same counts, same read flag, different order -- and the record must
     tell them apart. This is the whole point of carrying the sequence: if
-    these two produce an identical record, the field adds nothing."""
+    these two produce an identical record, the field adds nothing.
+
+    Outcomes are supplied so this pins the two sequences as the gate reads
+    them: the read-first one is ACCEPTED, the write-first one is REJECTED.
+    Leaving `tool_outcomes` unset made both of them records of rejected
+    phases (an uncertified read is not inspection), so the test described a
+    success while pinning a rejection, and could not detect a regression in
+    the accept path for a read-first sequence.
+    """
     def _record_for(sequence):
-        transport = _StubTransport()
+        outcomes = ["ok"] * len(sequence)
+        transport = _StubTransport(
+            tool_calls=len(sequence), read_tools="read_file" in sequence,
+            tools_used=sequence, tool_outcomes=outcomes)
         monkeypatch.setattr(
             executor,
             "call_model",
             _fake_call_model_making(
                 tool_calls=len(sequence), read_tools="read_file" in sequence,
-                tools_used=sequence),
+                tools_used=sequence, tool_outcomes=outcomes),
         )
         recorder = RunRecorder(output_dir=tmp_path / f"rr-{len(sequence)}")
         orch = PhaseOrchestrator(
@@ -303,6 +314,9 @@ def test_a_write_first_sequence_is_a_different_record_than_a_read_first_one(
     assert read_first.tool_calls == write_first.tool_calls == 2
     assert read_first.read_tools_used == write_first.read_tools_used is True
     assert read_first.tools_used != write_first.tools_used
+    # ...and the sequence is what decides the gate, in both directions.
+    assert read_first.success is True
+    assert write_first.success is False
 
 
 def test_a_phase_that_makes_no_tool_calls_reports_an_empty_sequence(
