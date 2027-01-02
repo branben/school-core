@@ -714,10 +714,12 @@ class OmniRouteTransport:
                 # passes a phase that wrote after only a refused read.
                 #
                 # That gap is closed by the PARALLEL `tool_outcomes` list,
-                # appended from the result content at :737-745, which is why
-                # it exists. The enforcement gate that reads the two together
-                # is still the next unit; the representation had to land
-                # first (school-core-1vlj).
+                # appended from the result content below, which is why it
+                # exists. The gate that reads the two together is
+                # src/crew/read_before_write.py, enforced at
+                # src/crew/phase_orchestrator.py's single record site, so a
+                # phase that reached for the pen without a certified read is
+                # rejected with a visible reason (school-core-1vlj).
                 #
                 # One entry per call, so len(tools_used) == tool_calls.
                 self.last_tools_used.append(name)
