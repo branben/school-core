@@ -24,15 +24,18 @@ class _StubTransport:
     """Stands in for OmniRouteTransport: same counter attributes."""
 
     def __init__(self, *, tool_calls: int = 0, read_tools: bool = False,
-                 tools_used: list[str] | None = None) -> None:
+                 tools_used: list[str] | None = None,
+                 tool_outcomes: list[str] | None = None) -> None:
         self.model = "stub/model"
         self.last_tool_calls_made = tool_calls
         self.last_read_tools_used = read_tools
         self.last_tools_used = list(tools_used or [])
+        self.last_tool_outcomes = list(tool_outcomes or [])
 
 
 def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
-                            tools_used: list[str] | None = None):
+                            tools_used: list[str] | None = None,
+                            tool_outcomes: list[str] | None = None):
     """A model seam that simulates `complete_with_tools` traffic."""
 
     def _call(agent_name, prompt, *, transport=None, **kwargs):
@@ -40,6 +43,7 @@ def _fake_call_model_making(*, tool_calls: int, read_tools: bool,
             transport.last_tool_calls_made = tool_calls
             transport.last_read_tools_used = read_tools
             transport.last_tools_used = list(tools_used or [])
+            transport.last_tool_outcomes = list(tool_outcomes or [])
         return "Applied the change. " + "x" * 40
 
     return _call
@@ -52,6 +56,106 @@ def _fake_call_model_using_no_tools():
         return "Answered without tools. " + "y" * 40
 
     return _call
+
+
+def _fake_call_model_filling_the_sink(*, tool_calls: int, read_tools: bool,
+                                      tools_used: list[str] | None = None,
+                                      tool_outcomes: list[str] | None = None):
+    """A seam that claims and fills the SINK, the way a real transport does.
+
+    A real `complete_with_tools` claims the sink on entry, which is what
+    makes `metrics.recorded` True and the sink authoritative. The other
+    seams here only set the transport's legacy attributes, so without this
+    one the sink branch of `_phase_tool_metrics` is never executed.
+    """
+
+    def _call(agent_name, prompt, *, transport=None, metrics=None, **kwargs):
+        if metrics is not None:
+            metrics.recorded = True
+            metrics.tool_calls = tool_calls
+            metrics.read_tools_used = read_tools
+            metrics.tools_used = list(tools_used or [])
+            metrics.tool_outcomes = list(tool_outcomes or [])
+        return "Applied the change. " + "x" * 40
+
+    return _call
+
+
+def _fake_call_model_raising_after_traffic(*, tool_calls: int, read_tools: bool,
+                                           tools_used: list[str] | None = None,
+                                           tool_outcomes: list[str] | None = None):
+    """A seam that serves traffic and then fails, like a mid-stream 500."""
+
+    def _call(agent_name, prompt, *, transport=None, metrics=None, **kwargs):
+        if transport is not None:
+            transport.last_tool_calls_made = tool_calls
+            transport.last_read_tools_used = read_tools
+            transport.last_tools_used = list(tools_used or [])
+            transport.last_tool_outcomes = list(tool_outcomes or [])
+        raise ValueError("the model returned unusable output")
+
+    return _call
+
+
+def test_the_sink_is_the_authoritative_reader_not_the_transport(tmp_path, monkeypatch):
+    """`_phase_tool_metrics` documents the sink as the source that wins once a
+    transport has written to it, with the transport's attributes as the
+    back-compat fallback. Nothing pinned that: every other test here writes
+    only the attributes, so the sink branch could be scrambled or emptied with
+    the suite still green.
+    """
+    transport = _StubTransport(
+        tool_calls=9, read_tools=False,
+        tools_used=["stale"], tool_outcomes=["ok"],  # a DIFFERENT story
+    )
+    monkeypatch.setattr(
+        executor, "call_model",
+        _fake_call_model_filling_the_sink(
+            tool_calls=2, read_tools=True,
+            tools_used=["read_file", "apply_patch"],
+            tool_outcomes=["ok", "ok"]),
+    )
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    orch.run_phase("implement", "do the thing")
+
+    assert recorder.current is not None
+    phase = recorder.current.phases[0]
+    # The SINK's story, not the transport's stale one.
+    assert phase.tool_calls == 2
+    assert phase.tools_used == ["read_file", "apply_patch"]
+    assert phase.tool_outcomes == ["ok", "ok"]
+
+
+def test_a_failed_phase_records_the_outcomes_it_did_make(tmp_path, monkeypatch):
+    """The failure path re-reads the metrics inside the `except`, so a phase
+    that served calls before failing reports that traffic (school-core-as12).
+    Nothing pinned the OUTCOMES there: the whole failure branch could drop
+    them and every other test here would stay green.
+    """
+    transport = _StubTransport()
+    monkeypatch.setattr(
+        executor, "call_model",
+        _fake_call_model_raising_after_traffic(
+            tool_calls=2, read_tools=False,
+            tools_used=["apply_patch", "read_file"],
+            tool_outcomes=["error", "ok"]),
+    )
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    res = orch.run_phase("implement", "do the thing")
+
+    assert res.success is False
+    assert recorder.current is not None
+    phase = recorder.current.phases[-1]
+    assert phase.tool_outcomes == ["error", "ok"]
+    assert len(phase.tool_outcomes) == phase.tool_calls == 2
 
 
 def test_phase_result_carries_tool_calls_made(tmp_path, monkeypatch):
@@ -99,6 +203,37 @@ def test_a_phase_that_makes_no_tool_calls_reports_zero_not_a_stale_count(tmp_pat
 
     assert res.success is True
     assert res.tool_calls_made == 0
+
+
+def test_a_phase_that_makes_no_tool_calls_reports_no_outcomes_either(
+        tmp_path, monkeypatch):
+    """The stale-value guard, extended to the outcome field.
+
+    The block at phase_orchestrator.py:109-127 zeroes the transport's tool
+    counters before every phase call, precisely so a phase that routes
+    elsewhere (A2A, a plain call) cannot report the PREVIOUS phase's traffic.
+    A field that block does not zero reports the previous phase's traffic --
+    a record naming an outcome for a call the phase never made.
+    """
+    transport = _StubTransport(
+        tool_calls=7, read_tools=True,
+        tools_used=["read_file", "apply_patch"],
+        tool_outcomes=["ok", "error"],  # stale prior phase's outcomes
+    )
+    monkeypatch.setattr(executor, "call_model", _fake_call_model_using_no_tools())
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+
+    res = orch.run_phase("prime", "read the repo")
+
+    assert res.success is True
+    assert res.tool_calls_made == 0
+    assert recorder.current is not None
+    phase = recorder.current.phases[0]
+    assert phase.tool_outcomes == []
+    assert len(phase.tool_outcomes) == phase.tool_calls
 
 
 def test_no_transport_reports_zero(tmp_path, monkeypatch):
@@ -199,3 +334,123 @@ def test_the_record_holds_a_snapshot_not_the_live_list(tmp_path):
 
     live.append("apply_patch")
     assert record.tools_used == ["read_file"]
+
+
+# --- the tool-call OUTCOMES: served or refused (school-core-1vlj) ---------
+
+
+def _read_before_write(tools_used, tool_outcomes):
+    """The gate's predicate, written once so the tests can share it.
+
+    A read counts only if it SUCCEEDED, and it must come BEFORE the write.
+
+    Two semantics are named here on purpose, because a gate has to pick one:
+
+    - A FAILED WRITE still counts as a write. The question is "did it inspect
+      before it reached for the pen" -- the model's behaviour, not whether the
+      write landed. A gate that instead wants "was anything actually modified"
+      also reads the outcome at the write's index; that is a different
+      predicate, not this one.
+    - The two lists must be the SAME LENGTH. ``zip`` truncates silently, so a
+      short outcome list shifts every index after the gap and can turn a
+      refused read into a served one. Assert rather than truncate.
+    """
+    assert len(tool_outcomes) == len(tools_used), (
+        f"outcomes are not aligned with the call sequence: "
+        f"{tools_used!r} vs {tool_outcomes!r}")
+    read_at = None
+    for i, (name, outcome) in enumerate(zip(tools_used, tool_outcomes)):
+        if name in ("read_file", "search", "list_dir") and outcome == "ok":
+            read_at = i
+            break
+    write_at = None
+    for i, name in enumerate(tools_used):
+        if name == "apply_patch":
+            write_at = i
+            break
+    if write_at is None:
+        return read_at is not None
+    return read_at is not None and read_at < write_at
+
+
+def _record_for(sequence, outcomes, tmp_path, monkeypatch):
+    transport = _StubTransport()
+    monkeypatch.setattr(
+        executor,
+        "call_model",
+        _fake_call_model_making(
+            tool_calls=len(sequence),
+            read_tools=any(n in ("read_file", "search", "list_dir")
+                           for n in sequence),
+            tools_used=sequence,
+            tool_outcomes=outcomes,
+        ),
+    )
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    orch = PhaseOrchestrator(
+        transport=transport, root=tmp_path, bead_id="t", recorder=recorder)
+    orch.start_run(bead_id="t")
+    orch.run_phase("implement", "do the thing")
+    return recorder.current.phases[0]
+
+
+def test_the_record_carries_the_outcome_sequence(tmp_path, monkeypatch):
+    """The served/refused outcome of every call, in call order."""
+    phase = _record_for(["read_file", "apply_patch"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+    assert phase.tool_outcomes == ["ok", "ok"]
+    assert len(phase.tool_outcomes) == phase.tool_calls == 2
+
+
+def test_a_refused_read_does_not_satisfy_read_before_write(tmp_path, monkeypatch):
+    """The gate's sentence, made checkable.
+
+    The model reached for a read tool AND a write tool, so the boolean says
+    a read happened. But the read was REFUSED, so nothing was inspected.
+    A gate that reads only `read_tools_used` passes this phase -- which is
+    exactly the violation it exists to catch. The outcome field is what makes
+    such a gate POSSIBLE. Note the scope: the gate itself does not exist in
+    src/ yet, so this test certifies the REPRESENTATION, not an enforcement.
+    """
+    phase = _record_for(["read_file", "apply_patch"], ["error", "ok"],
+                         tmp_path, monkeypatch)
+
+    assert phase.read_tools_used is True
+    assert phase.tool_outcomes == ["error", "ok"]
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is False
+
+
+def test_a_successful_read_before_the_write_satisfies_read_before_write(
+        tmp_path, monkeypatch):
+    """The other direction, so the predicate cannot pass everything."""
+    phase = _record_for(["read_file", "apply_patch"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is True
+
+
+def test_a_write_before_the_read_does_not_satisfy_read_before_write(
+        tmp_path, monkeypatch):
+    """Order still matters: a successful read AFTER the write is too late.
+
+    `is False` alone is ALSO the verdict when the outcome list is empty, so
+    the recorded outcomes are asserted first. Without that this test cannot
+    tell "outcomes recorded" from "outcomes dropped" -- it stayed green under
+    every mutation that emptied or scrambled the list.
+    """
+    phase = _record_for(["apply_patch", "read_file"], ["ok", "ok"],
+                         tmp_path, monkeypatch)
+
+    assert phase.tool_outcomes == ["ok", "ok"]
+    assert _read_before_write(phase.tools_used, phase.tool_outcomes) is False
+
+
+def test_the_outcome_record_holds_a_snapshot_not_the_live_list(tmp_path):
+    """Same aliasing guard as the sequence: the transport reuses ONE list."""
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    recorder.start_run(bead_id="t")
+    live = ["ok"]
+
+    record = recorder.record_phase("implement", tool_outcomes=live)
+
+    live.append("error")
+    assert record.tool_outcomes == ["ok"]

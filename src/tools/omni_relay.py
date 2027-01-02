@@ -400,6 +400,7 @@ class OmniRouteTransport:
         #: The ORDERED companion to `last_read_tools_used`: a boolean
         #: cannot say a read preceded a write (school-core-1vlj).
         self.last_tools_used: list[str] = []
+        self.last_tool_outcomes: list[str] = []
         #: True when the last call's answer came from the forced-text turn
         #: (the tool budget was spent and the model was asked to answer with
         #: no tools advertised). A rescued answer is still an answer, but it
@@ -425,6 +426,7 @@ class OmniRouteTransport:
             "tool_calls_made": self.last_tool_calls_made,
             "read_tools_used": self.last_read_tools_used,
             "tools_used": self.last_tools_used,
+            "tool_outcomes": self.last_tool_outcomes,
         })
 
     def _open(self, req: urllib.request.Request, timeout: float):
@@ -599,6 +601,7 @@ class OmniRouteTransport:
         self.last_tool_calls_made = 0
         self.last_read_tools_used = False
         self.last_tools_used = []
+        self.last_tool_outcomes = []
         self.last_budget_fallback = False
         if metrics is not None:
             # Claim the sink on ENTRY, not on exit. A call that raises has still
@@ -608,6 +611,10 @@ class OmniRouteTransport:
             metrics.tool_calls = 0
             metrics.read_tools_used = False
             metrics.tools_used = []
+            # Parallel to `tools_used`, and reset for the same reason: a
+            # reader that took the sink for a second call must not receive the
+            # first call's outcomes (school-core-1vlj).
+            metrics.tool_outcomes = []
             metrics.budget_fallback = False
             # The model is pinned on this transport, so it is known on ENTRY:
             # a failed phase can name the model that failed (school-core-smt3).
@@ -700,15 +707,17 @@ class OmniRouteTransport:
                 # for a write before reading" is a question about the
                 # attempt.
                 #
-                # The served/refused OUTCOME is NOT on disk. The tool-role
-                # results are appended to a LOCAL `messages` list at :752 and
-                # discarded, and PhaseRecord has no field for them. So this
-                # field cannot certify that a read SUCCEEDED: a `read_file`
-                # on a path that does not exist sets `read_tools_used` and
-                # appends its name exactly the same (:708 is name-only). A
-                # gate built on this field alone FAILS OPEN on that case --
-                # it passes a phase that wrote after only a refused read.
-                # Record the per-call outcome FIRST, then the gate.
+                # This field is NAME-ONLY: a `read_file` on a path that does
+                # not exist appends its name exactly the same as a successful
+                # one, so `tools_used` alone cannot certify that a read
+                # SUCCEEDED. A gate built on this field alone FAILS OPEN -- it
+                # passes a phase that wrote after only a refused read.
+                #
+                # That gap is closed by the PARALLEL `tool_outcomes` list,
+                # appended from the result content at :737-745, which is why
+                # it exists. The enforcement gate that reads the two together
+                # is still the next unit; the representation had to land
+                # first (school-core-1vlj).
                 #
                 # One entry per call, so len(tools_used) == tool_calls.
                 self.last_tools_used.append(name)
@@ -732,6 +741,15 @@ class OmniRouteTransport:
                 args_str = fn.get("arguments", "") if isinstance(fn, dict) else ""
                 key = f"{name}:{args_str}"
                 result_content = result_msg.get("content", "") if isinstance(result_msg, dict) else ""
+                # Track served/refused outcome per call, in call order.
+                # "ok" if the call was served successfully, "error" if refused.
+                # This list lives on metrics so the run record can read it.
+                outcome = "ok" if not _is_tool_error(result_content) else "error"
+                if metrics is not None:
+                    metrics.tool_outcomes.append(outcome)
+                if self.last_tool_outcomes is None:
+                    self.last_tool_outcomes = []
+                self.last_tool_outcomes.append(outcome)
                 if key in _call_history:
                     _call_history[key] += 1
                     # Only a call that FAILED counts as a repeated failure.

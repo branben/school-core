@@ -34,6 +34,16 @@ class PhaseRecord:
     #: in what order, which is what "did it read before it wrote" needs
     #: (school-core-1vlj).
     tools_used: list[str] = field(default_factory=list)
+    #: Outcome per call, in call order: ``"ok"`` or ``"error"``, classified
+    #: from the RESULT CONTENT of each call rather than from a served/refused
+    #: flag. A refusal arrives as error content, so the two agree on every
+    #: refusal path; a served result whose body merely looks like an error
+    #: also reads ``"error"`` -- fail-CLOSED for a gate (school-core-1vlj).
+    #: One entry per tool call, so ``len(tool_outcomes) == tool_calls``.
+    #: Companion to ``tools_used``; together they let a gate distinguish
+    #: "read then write" from "write then read" and require the read to have
+    #: SUCCEEDED rather than merely happened.
+    tool_outcomes: list[str] = field(default_factory=list)
     retries: int = 0
     success: bool = False
     failure_reason: str = ""
@@ -113,6 +123,7 @@ class RunRecorder:
         tool_calls: int = 0,
         read_tools_used: bool = False,
         tools_used: Optional[list[str]] = None,
+        tool_outcomes: Optional[list[str]] = None,
         retries: int = 0,
         success: bool = False,
         failure_reason: str = "",
@@ -140,6 +151,7 @@ class RunRecorder:
             # calls, so a record that held the live list would be rewritten
             # by the next phase (school-core-1vlj).
             tools_used=list(tools_used or []),
+            tool_outcomes=list(tool_outcomes or []),
             retries=retries,
             success=success,
             failure_reason=failure_reason,
