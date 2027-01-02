@@ -46,6 +46,7 @@ from src.tools.omni_relay_tools import (  # noqa: E402
     ToolRegistry,
     build_tool_request,
     TOOL_DEFINITIONS,
+    extract_tool_targets,
 )
 from src.crew.tool_metrics import ToolCallMetrics  # noqa: E402
 
@@ -401,6 +402,10 @@ class OmniRouteTransport:
         #: cannot say a read preceded a write (school-core-1vlj).
         self.last_tools_used: list[str] = []
         self.last_tool_outcomes: list[str] = []
+        #: Target paths per call, in call order. One LIST per call, because a
+        #: multi-file patch targets several; an empty inner list means the call
+        #: named no path (school-core-vkwt).
+        self.last_tool_paths: list[list[str]] = []
         #: True when the last call's answer came from the forced-text turn
         #: (the tool budget was spent and the model was asked to answer with
         #: no tools advertised). A rescued answer is still an answer, but it
@@ -427,6 +432,7 @@ class OmniRouteTransport:
             "read_tools_used": self.last_read_tools_used,
             "tools_used": self.last_tools_used,
             "tool_outcomes": self.last_tool_outcomes,
+            "tool_paths": self.last_tool_paths,
         })
 
     def _open(self, req: urllib.request.Request, timeout: float):
@@ -602,6 +608,7 @@ class OmniRouteTransport:
         self.last_read_tools_used = False
         self.last_tools_used = []
         self.last_tool_outcomes = []
+        self.last_tool_paths = []
         self.last_budget_fallback = False
         if metrics is not None:
             # Claim the sink on ENTRY, not on exit. A call that raises has still
@@ -615,6 +622,10 @@ class OmniRouteTransport:
             # reader that took the sink for a second call must not receive the
             # first call's outcomes (school-core-1vlj).
             metrics.tool_outcomes = []
+            # Parallel to `tools_used`, reset for the same reason: a reader
+            # that took the sink for a second call must not receive the first
+            # call's targets (school-core-vkwt).
+            metrics.tool_paths = []
             metrics.budget_fallback = False
             # The model is pinned on this transport, so it is known on ENTRY:
             # a failed phase can name the model that failed (school-core-smt3).
@@ -727,6 +738,16 @@ class OmniRouteTransport:
                 self.last_tools_used.append(name)
                 if metrics is not None:
                     metrics.tools_used.append(name)
+                # The TARGETS this call named, extracted from the same parse
+                # and appended in the SAME iteration, so the lists stay
+                # index-aligned. A call with no path (`search`) appends an
+                # empty list rather than skipping the slot -- a skipped slot
+                # would shift every later call's evidence (school-core-vkwt).
+                targets = extract_tool_targets(
+                    name, fn.get("arguments", "") if isinstance(fn, dict) else "")
+                self.last_tool_paths.append(targets)
+                if metrics is not None:
+                    metrics.tool_paths.append(targets)
                 if name in ("read_file", "search", "list_dir"):
                     self.last_read_tools_used = True
                     if metrics is not None:

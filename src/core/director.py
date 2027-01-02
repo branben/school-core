@@ -1269,7 +1269,7 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
 
     # 4. The evidence for THIS phase, read from the one place that knows it.
     (tool_calls, read_tools_used,
-     tools_used, tool_outcomes) = phase_tool_metrics(metrics_sink)
+     tools_used, tool_outcomes, tool_paths) = phase_tool_metrics(metrics_sink)
 
     # The read-before-implement rule, enforced where phases ACTUALLY run.
     # The rule is a sentence to the model, and a sentence is not a gate:
@@ -1283,7 +1283,8 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
     # rule that phase was never subject to.
     gate_reason = None
     if read_before_write.phase_can_write(phase):
-        gate_reason = read_before_write.violation(tools_used, tool_outcomes)
+        gate_reason = read_before_write.violation(
+            tools_used, tool_outcomes, tool_paths)
     success = gate_reason is None
 
     # 5. Record the phase for observability -- with the evidence, and with
@@ -1300,6 +1301,7 @@ def _execute_student_model(role, prompt, system_prompt=None, timeout=None,
                 read_tools_used=read_tools_used,
                 tools_used=tools_used,
                 tool_outcomes=tool_outcomes,
+                tool_paths=tool_paths,
                 failure_reason=gate_reason or "",
             )
         except Exception:

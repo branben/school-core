@@ -20,7 +20,16 @@ from src.core import director
 from src.crew.run_record import RunRecorder
 
 
-def _stub_call_model(sequence):
+#: What each tool targeted in the stub sequence.
+_PATH_FOR_TOOL = {
+    "read_file": ["src/app.py"],
+    "list_dir": ["src"],
+    "search": [],
+    "apply_patch": ["src/app.py"],
+}
+
+
+def _stub_call_model(sequence, paths=None):
     """A model seam that ACCEPTS the per-call sink and fills it in.
 
     The sink (``ToolCallMetrics``) is how a caller that did not build the
@@ -35,18 +44,25 @@ def _stub_call_model(sequence):
             metrics.tool_calls = len(sequence)
             metrics.tools_used = list(sequence)
             metrics.tool_outcomes = ["ok"] * len(sequence)
+            # The read and the write name the SAME file, so a read can
+            # certify the write that follows it. Without this the gate has a
+            # sequence it cannot resolve a target for and fails closed on a
+            # fixture that meant to describe a legitimate phase.
+            metrics.tool_paths = (
+                [list(p) for p in paths] if paths is not None
+                else [list(_PATH_FOR_TOOL.get(t, [])) for t in sequence])
             metrics.read_tools_used = any(
                 t in ("read_file", "search", "list_dir") for t in sequence)
         return "the model finished"
     return _call_model
 
 
-def _run(tmp_path, sequence, phase="implement"):
+def _run(tmp_path, sequence, phase="implement", paths=None):
     recorder = RunRecorder(output_dir=tmp_path / "rr")
     recorder.start_run(bead_id="ccoj")
     return recorder, director._execute_student_model(
         "coder", "do the thing",
-        call_model_fn=_stub_call_model(sequence),
+        call_model_fn=_stub_call_model(sequence, paths=paths),
         run_recorder=recorder,
         root=tmp_path,
         phase=phase,
@@ -89,6 +105,9 @@ def test_the_production_record_carries_the_tool_evidence(tmp_path):
     assert rec.tools_used == ["read_file", "apply_patch"]
     assert rec.tool_outcomes == ["ok", "ok"]
     assert rec.tool_calls == 2
+    # The PATH evidence must reach the record too -- it is what makes the
+    # sequence decidable at all (school-core-vkwt).
+    assert rec.tool_paths == [["src/app.py"], ["src/app.py"]]
 
 
 # --- the acceptance ------------------------------------------------------
@@ -148,3 +167,54 @@ def test_the_gate_reads_the_sequence_and_not_the_counts(tmp_path):
     assert rec.success is False
     assert rec.read_tools_used is True
     assert rec.tools_used == ["apply_patch", "read_file"]
+
+
+# --- path scoping: WHICH file was read, not just that one was (vkwt) -----
+
+
+def test_reading_a_different_file_does_not_certify_the_write(tmp_path):
+    """The rule is "read the file you are about to change", not "read anything".
+
+    Before this, ONE read of ANY file certified every write that followed --
+    a single ``list_dir(".")`` satisfied the rule for the whole run. A read in
+    an unrelated directory must not license patching a file never opened.
+
+    Note the boundary this does NOT test: a read of a SIBLING in the same
+    directory DOES certify, because a file being created cannot be read at
+    all (it does not exist yet). See
+    ``test_read_before_write_paths.py::test_reading_a_neighbour_in_the_same_directory_is_accepted``.
+    """
+    recorder = RunRecorder(output_dir=tmp_path / "rr")
+    recorder.start_run(bead_id="vkwt")
+
+    with pytest.raises(RuntimeError) as exc:
+        director._execute_student_model(
+            "coder", "do the thing",
+            call_model_fn=_stub_call_model(
+                ["read_file", "apply_patch"],
+                paths=[["tests/other.py"], ["src/app.py"]]),
+            run_recorder=recorder,
+            root=tmp_path,
+            phase="implement",
+        )
+
+    reason = str(exc.value)
+    assert "src/app.py" in reason, reason
+
+    rec = recorder.current.phases[0]
+    assert rec.success is False
+    assert rec.tool_paths == [["tests/other.py"], ["src/app.py"]]
+
+
+def test_listing_the_repo_root_certifies_a_top_level_write(tmp_path):
+    """The root IS a directory, so ``list_dir(".")`` names it and can certify
+    a top-level file. Normalising the root to "" made that impossible: the
+    gate rejected a phase for a reason its own fail-closed guard invented.
+    """
+    recorder, output = _run(
+        tmp_path, ["list_dir", "apply_patch"], paths=[["."], ["setup.py"]])
+    assert output == "the model finished"
+
+    rec = recorder.current.phases[0]
+    assert rec.success is True
+    assert rec.failure_reason == ""

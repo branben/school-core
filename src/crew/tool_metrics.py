@@ -61,6 +61,15 @@ class ToolCallMetrics:
     #: gate distinguish ``read then write`` from ``write then read``, and
     #: require the read to have SUCCEEDED rather than merely happened.
     tool_outcomes: list[str] = field(default_factory=list)
+    #: Target PATHS per call, in call order: one list per call, because a
+    #: multi-file patch targets several. An inner empty list means the call
+    #: named no path (``search`` walks the repo and takes only a pattern).
+    #: One entry per call, so ``len(tool_paths) == tool_calls``.
+    #:
+    #: This is what makes the STRONG form of the rule checkable -- "did it read
+    #: the file it then patched" rather than "did it read anything". The paths
+    #: are already parsed at ``omni_relay.py:743``; this carries them
+    #: (school-core-vkwt).
     #: The model the transport actually served this call with. Written by the
     #: transport, so a caller that did not build the transport can still name
     #: the model in a FAILED phase's record (school-core-smt3). Empty means
@@ -91,7 +100,8 @@ def phase_tool_metrics(metrics, transport=None):
     there is no traffic to report, and an empty sequence is the TRUTH: no
     tool was served, so nothing was written.
 
-    Returns ``(tool_calls, read_tools_used, tools_used, tool_outcomes)``.
+    Returns ``(tool_calls, read_tools_used, tools_used, tool_outcomes,
+    tool_paths)``.
     The sequences are COPIES: the transport reuses one list across every
     call it serves, so handing the live list to a run record would let a
     later phase rewrite an earlier phase's evidence (school-core-1vlj).
@@ -99,16 +109,19 @@ def phase_tool_metrics(metrics, transport=None):
     if metrics is not None and getattr(metrics, "recorded", False):
         return (metrics.tool_calls, metrics.read_tools_used,
                 list(metrics.tools_used),
-                list(metrics.tool_outcomes))
+                list(metrics.tool_outcomes),
+                [list(p) for p in metrics.tool_paths])
     if transport is not None:
         last_tool_outcomes = getattr(transport, "last_tool_outcomes", None)
+        last_tool_paths = getattr(transport, "last_tool_paths", None)
         return (
             int(getattr(transport, "last_tool_calls_made", 0) or 0),
             bool(getattr(transport, "last_read_tools_used", False)),
             list(getattr(transport, "last_tools_used", []) or []),
             list(last_tool_outcomes) if last_tool_outcomes is not None else [],
+            [list(p) for p in (last_tool_paths or [])],
         )
-    return 0, False, [], []
+    return 0, False, [], [], []
 
 
 __all__ = ["ToolCallMetrics", "phase_tool_metrics"]

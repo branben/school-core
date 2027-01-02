@@ -44,6 +44,12 @@ class PhaseRecord:
     #: "read then write" from "write then read" and require the read to have
     #: SUCCEEDED rather than merely happened.
     tool_outcomes: list[str] = field(default_factory=list)
+    #: Target PATHS per call, in call order: one list per call, because a
+    #: multi-file patch targets several. An inner empty list means the call
+    #: named no path (``search``). Companion to ``tools_used``; together they
+    #: let a gate ask "did it read the file it then patched" instead of the
+    #: weaker "did it read anything" (school-core-vkwt).
+    tool_paths: list[list[str]] = field(default_factory=list)
     retries: int = 0
     success: bool = False
     failure_reason: str = ""
@@ -124,6 +130,7 @@ class RunRecorder:
         read_tools_used: bool = False,
         tools_used: Optional[list[str]] = None,
         tool_outcomes: Optional[list[str]] = None,
+        tool_paths: Optional[list[list[str]]] = None,
         retries: int = 0,
         success: bool = False,
         failure_reason: str = "",
@@ -152,6 +159,10 @@ class RunRecorder:
             # by the next phase (school-core-1vlj).
             tools_used=list(tools_used or []),
             tool_outcomes=list(tool_outcomes or []),
+            # Copied one level DEEPER than the other two: each inner list is
+            # one call's targets, and the sink reuses them across calls
+            # (school-core-vkwt).
+            tool_paths=[list(p) for p in (tool_paths or [])],
             retries=retries,
             success=success,
             failure_reason=failure_reason,

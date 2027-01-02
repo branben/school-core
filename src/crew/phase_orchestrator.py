@@ -148,7 +148,8 @@ class PhaseOrchestrator:
                 tokens = max(1, len(str(out)) // 4)
                 (tool_calls, read_tools_used,
                  tools_used,
-                 tool_outcomes) = self._phase_tool_metrics(metrics)
+                 tool_outcomes,
+                 tool_paths) = self._phase_tool_metrics(metrics)
                 self.budget.charge(phase, tokens)
                 # The read-before-implement rule, enforced HERE instead of in
                 # the prompt that states it (phase_prompts.py:110-111). The
@@ -158,7 +159,7 @@ class PhaseOrchestrator:
                 # so this is decidable without a model and without the
                 # gateway (school-core-1vlj, AC-3).
                 gate_reason = read_before_write.violation(
-                    tools_used, tool_outcomes)
+                    tools_used, tool_outcomes, tool_paths)
                 success = gate_reason is None
                 self.recorder.record_phase(
                     phase,
@@ -170,6 +171,7 @@ class PhaseOrchestrator:
                     read_tools_used=read_tools_used,
                     tools_used=tools_used,
                     tool_outcomes=tool_outcomes,
+                    tool_paths=tool_paths,
                     success=success,
                     failure_reason=gate_reason or "",
                     duration_seconds=dur,
@@ -202,7 +204,8 @@ class PhaseOrchestrator:
                 # whose traffic matters most for diagnosis.
                 (tool_calls, read_tools_used,
                  tools_used,
-                 tool_outcomes) = self._phase_tool_metrics(metrics)
+                 tool_outcomes,
+                 tool_paths) = self._phase_tool_metrics(metrics)
                 # The failed phase must also say WHICH model failed and what it
                 # cost. `model_used` was written only on the success path, so
                 # every failure in every run record was blank - and a blank
@@ -234,6 +237,7 @@ class PhaseOrchestrator:
                     tool_calls=tool_calls,
                     read_tools_used=read_tools_used,
                     tools_used=tools_used,
+                    tool_paths=tool_paths,
                 )
                 # Build the failed result HERE, where the counters are known,
                 # and RETURN it. The retry loop constructs its own failure
@@ -268,7 +272,7 @@ class PhaseOrchestrator:
 
     def _phase_tool_metrics(
         self, metrics: ToolCallMetrics
-    ) -> tuple[int, bool, list[str], list[str]]:
+    ) -> tuple[int, bool, list[str], list[str], list[list[str]]]:
         """The tool-call count and call ORDER for the call that just ran.
 
         The per-call sink wins once a transport has written to it: it is the
